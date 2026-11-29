@@ -48,15 +48,18 @@ queue.setWatchItemListener((itemId, status, info) => {
 
 const { app, sessionMiddleware } = createApp({ watchRepository, watchService, checkAllWatches: scheduler.checkAllWatches });
 
+const forumBrowser = require('./services/forumBrowser');
 const server = http.createServer(app);
 io = createSocketServer(server, {
   sessionMiddleware,
   onConnection(socket) {
     socket.emit('jobs:init', queue.listJobs());
     socket.emit('jobs:counts', queue.getStatusCounts());
+    forumBrowser.attach(socket, { seedCookiesFor: require('./services/linkGrabber').savedCookiesFor });
   },
 });
 
+forumBrowser.events.on('status', (status) => io.emit('forum-browser:status', status));
 queue.init(io);
 scheduler.init(watchService);
 scheduler.start();

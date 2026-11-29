@@ -7,6 +7,7 @@ import DownloaderSettings from './linkgrabber/DownloaderSettings.jsx';
 import CrawlerCookiesModal from './linkgrabber/CrawlerCookiesModal.jsx';
 import LinkResults from './linkgrabber/LinkResults.jsx';
 import RecentCrawls from './linkgrabber/RecentCrawls.jsx';
+import ForumLogins from './linkgrabber/ForumLogins.jsx';
 import ThreadWatches from './linkgrabber/ThreadWatches.jsx';
 
 const POLL_MS = 2000;
@@ -217,6 +218,9 @@ export default function LinkGrabber() {
   }, []);
 
   const onWatch = useCallback((threadUrl, title) => setWatchDraft({ url: threadUrl, title }), []);
+  const [loginRequest, setLoginRequest] = useState(null);
+  const onLogin = useCallback((url) => setLoginRequest({ url }), []);
+  const clearLoginRequest = useCallback(() => setLoginRequest(null), []);
   const clearWatchDraft = useCallback(() => setWatchDraft(null), []);
   const progress = running?.progress;
 
@@ -380,7 +384,9 @@ export default function LinkGrabber() {
         )}
       </div>
 
-      <ThreadWatches draft={watchDraft} onDraftUsed={clearWatchDraft} onOpenCrawl={(id) => openCrawl(id)} />
+      <ThreadWatches draft={watchDraft} onDraftUsed={clearWatchDraft} onOpenCrawl={(id) => openCrawl(id)} onLogin={onLogin} />
+
+      <ForumLogins request={loginRequest} onRequestUsed={clearLoginRequest} />
 
       <RecentCrawls crawls={crawls} activeId={activeId} onOpen={(id) => openCrawl(id)} onCancel={cancelCrawl} onDelete={deleteCrawl} />
     </>

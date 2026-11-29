@@ -9,6 +9,7 @@ const cheerio = require('cheerio');
 const db = require('../db');
 const ytdlp = require('./ytdlp');
 const solverrProxy = require('./solverrProxy');
+const forumBrowser = require('./forumBrowser');
 const { COOKIES_FILE, CRAWLER_COOKIES_FILE, CONFIG_DIR } = require('./ytdlpPaths');
 const { solveWithFlareSolverr, fetchWithCurlCffi, testSolverConnection } = require('./stealthFetch');
 
@@ -162,6 +163,16 @@ function cookiesFor(cookies, url, now = Date.now()) {
   return matched;
 }
 
+// Whether a cookie is the host's, expired or not.
+function belongsTo(cookie, host) {
+  const domain = (cookie.domain || '').replace(/^\./, '');
+  return Boolean(domain) && (host === domain || host.endsWith(`.${domain}`));
+}
+
+function forHost(cookies, host) {
+  return cookies.filter((c) => belongsTo(c, host));
+}
+
 function cookieHeaderFor(cookies, url, now = Date.now()) {
   return cookiesFor(cookies, url, now).map((c) => `${c.name}=${c.value}`).join('; ');
 }
@@ -226,7 +237,11 @@ function deleteCrawlerCookies() {
 // come from the crawler's own file, else the global cookies.txt, and only when useSavedCookies.
 // A cookie with no domain (pasted as a "name=val; ..." header) is scoped to the crawled site,
 // so a redirect to another host can't carry it along.
+//
+// The forum browser's cookies for the site replace the uploaded ones unless those were uploaded
+// later. They come with the User-Agent they were issued to.
 function loadCookies({ cookiesText, useSavedCookies, siteHost }) {
+  let userAgent = '';
   let cookies = cookiesText ? parseCookiesContent(cookiesText) : [];
   if (cookies.length === 0 && useSavedCookies) {
     const candidateFiles = [
@@ -238,8 +253,15 @@ function loadCookies({ cookiesText, useSavedCookies, siteHost }) {
       try { return fs.statSync(f).size > 0; } catch { return false; }
     });
     if (file) cookies = parseCookiesContent(fs.readFileSync(file, 'utf8'));
+    const saved = forumBrowser.savedFor(siteHost);
+    const uploadedLater = saved && file === CRAWLER_COOKIES_FILE
+      && forHost(cookies, siteHost).length > 0 && fs.statSync(file).mtimeMs > saved.savedAt;
+    if (saved && !uploadedLater) {
+      cookies = [...cookies.filter((c) => c.domain && !belongsTo(c, siteHost)), ...saved.cookies];
+      userAgent = saved.userAgent || '';
+    }
   }
-  return cookies.map((c) => (c.domain ? c : { ...c, domain: siteHost }));
+  return { cookies: cookies.map((c) => (c.domain ? c : { ...c, domain: siteHost })), userAgent };
 }
 
 // --- HTML parsing ----------------------------------------------------------------------
@@ -665,9 +687,9 @@ function isDdosGuardChallenge(res, body) {
   return /<title>\s*DDoS-Guard|check\.ddos-guard|ddos-guard\.net\/(?:js|static)/i.test(body);
 }
 
-// A challenge page recognised from its HTML alone: some are served with status 200, and a solver
-// or curl_cffi answer has no headers to go by.
-const CHALLENGE_HTML = /<title>\s*(?:Just a moment|DDoS-Guard)/i;
+// Some challenge pages are served with status 200, and a solver or curl_cffi answer has no headers
+// to go by, so the HTML alone has to tell.
+const { CHALLENGE_HTML } = forumBrowser;
 
 // Thrown when a site's bot check stands in the way. Thread watches wait before asking it again.
 class ChallengeError extends Error {
@@ -692,18 +714,26 @@ function loginCookieName(names) {
 class LoginRequiredError extends Error {}
 
 // XenForo says on <html> which page it rendered, so a login form isn't read as an empty thread.
+function isLoginPage(html) {
+  return /<html\b[^>]*\bdata-template=["']login["']/i.test(html);
+}
+
+function isGuestPage(html) {
+  return /<html\b[^>]*\bdata-logged-in=["']false["']/i.test(html);
+}
+
 function assertNotLoginPage(url, html) {
-  if (!/<html\b[^>]*\bdata-template=["']login["']/i.test(html)) return;
-  throw new LoginRequiredError(`${new URL(url).host} asked for a login. Sign in again in your browser and export fresh cookies under Crawler cookies.`);
+  if (!isLoginPage(html)) return;
+  throw new LoginRequiredError(`${new URL(url).host} asked for a login. Log in under Forum logins, or export fresh cookies from your browser under Crawler cookies.`);
 }
 
 // Set when login cookies were sent but the forum still treated the crawler as a guest, who often
 // sees a thread with its links hidden.
 function guestWarning(url, html, cookies) {
-  if (!/<html\b[^>]*\bdata-logged-in=["']false["']/i.test(html)) return '';
+  if (!isGuestPage(html)) return '';
   const login = loginCookieName(cookiesFor(cookies, url).map((c) => c.name));
   if (!login) return '';
-  return `${new URL(url).host} didn't accept the saved login (${login}), so links may be hidden. Export fresh cookies.`;
+  return `${new URL(url).host} didn't accept the saved login (${login}), so links may be hidden. Log in under Forum logins, or export fresh cookies.`;
 }
 
 // Cookies a site sets during a crawl (DDoS-Guard's __ddg*, a refreshed XenForo session) are
@@ -823,13 +853,45 @@ async function requestWithRetry(url, init, { fetchImpl, retryBaseMs, signal, tim
   }
 }
 
+// Loads a page in the forum browser, which runs only for this: the site's saved cookies were
+// refused. Its new cookies replace the crawl's. Resolves to { page }, or { failure }.
+async function renewInBrowser(url, { cookies, browser, signal }) {
+  const host = new URL(url).hostname;
+  const had = forHost(cookies, host);
+  if (!browser || !had.length) return {};
+  if (!browser.loads && !browser.canRenew(hostOf(url))) {
+    return forumBrowser.needsLogin.has(hostOf(url)) ? { failure: 'waiting for you to log in' } : {};
+  }
+  let page;
+  try {
+    page = await browser.load(url, {
+      loginExpected: Boolean(loginCookieName(had.map((c) => c.name))),
+      seedCookies: cookiesFor(had, url),
+    });
+  } catch (err) {
+    if (signal?.aborted) throw signal.reason;
+    console.warn(`[linkgrabber] forum browser: ${err.message}`);
+    return { failure: err.message };
+  }
+  const kept = cookies.filter((c) => !belongsTo(c, host));
+  cookies.splice(0, cookies.length, ...kept, ...page.cookies);
+  return { page: { url: page.url, html: page.html, userAgent: page.userAgent, warning: guestWarning(page.url, page.html, cookies) } };
+}
+
 // Follows redirects by hand so every hop passes the SSRF guard and gets only its own cookies.
 async function fetchPage(url, {
   cookies, fetchImpl = solverrProxy.proxiedFetch, assertUrl = ytdlp.assertPublicUrlResolved, userAgent, retryBaseMs = RETRY_BASE_MS, signal, solverUrl, referer,
+  directImpl, browser = null, route = {},
 }) {
+  const proxied = fetchImpl === solverrProxy.proxiedFetch && solverrProxy.isActive();
+  // Bot-check cookies belong to the connection that earned them, so saved ones are tried without
+  // the proxy first. `route` is shared by a crawl's pages: a direct route that failed stays off.
+  const direct = directImpl || (proxied ? fetch : null);
+  let browserTried = false;
+  let browserFailure = '';
   // Through the Solverr proxy a request can include a whole challenge solve; giving up early
   // would only retry it and start another.
-  const timeoutMs = fetchImpl === solverrProxy.proxiedFetch && solverrProxy.isActive() ? PROXY_FETCH_TIMEOUT_MS : FETCH_TIMEOUT_MS;
+  const timeoutMs = proxied ? PROXY_FETCH_TIMEOUT_MS : FETCH_TIMEOUT_MS;
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     await assertUrl(current);
@@ -846,11 +908,30 @@ async function fetchPage(url, {
     if (referer) headers.Referer = referer;
     const cookieHeader = cookieHeaderFor(cookies, current);
     if (cookieHeader) headers.Cookie = cookieHeader;
-    const res = await requestWithRetry(current, { headers, redirect: 'manual' }, { fetchImpl, retryBaseMs, signal, timeoutMs });
-    rememberSetCookies(cookies, res, current);
+    // It had to be started a second time: this site refuses copied cookies altogether.
+    if (browser?.loads > 1 && !browserTried) {
+      browserTried = true;
+      const renewed = await renewInBrowser(current, { cookies, browser, signal });
+      if (renewed.page) return renewed.page;
+      browserFailure = renewed.failure || '';
+    }
+    const useDirect = Boolean(direct && cookieHeader && !route.directFailed);
+    let res;
+    try {
+      res = await requestWithRetry(current, { headers, redirect: 'manual' }, useDirect
+        ? { fetchImpl: direct, retryBaseMs, signal, timeoutMs: FETCH_TIMEOUT_MS }
+        : { fetchImpl, retryBaseMs, signal, timeoutMs });
+    } catch (err) {
+      if (signal?.aborted || !useDirect) throw err;
+      console.warn(`[linkgrabber] direct request failed, using the proxy: ${err.message}`);
+      route.directFailed = true;
+      hop--;
+      continue;
+    }
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
       const next = new URL(res.headers.get('location'), current);
       next.hash = '';
+      rememberSetCookies(cookies, res, current);
       current = next.toString();
       await res.body?.cancel();
       continue;
@@ -865,6 +946,8 @@ async function fetchPage(url, {
       html = await readCapped(res, MAX_PAGE_BYTES);
     }
     if (html === null || CHALLENGE_HTML.test(html)) {
+      // The cookies this answer sets are left alone: a challenge sets new, unverified ones that
+      // would replace the saved ones before the fallbacks below could use them.
       const body = html ?? await readCapped(res, ERROR_BODY_BYTES).catch(() => '');
       const ddgChallenge = isDdosGuardChallenge(res, body) || (html !== null && /<title>\s*DDoS-Guard/i.test(html));
       const cfChallenge = !ddgChallenge && (html !== null || isCloudflareChallenge(res, body));
@@ -872,7 +955,13 @@ async function fetchPage(url, {
       let solverFailure = null;
       // Attempt challenge solving via Solverr or stealth curl_cffi fallback
       if (cfChallenge || ddgChallenge || res.status === 403 || res.status === 503) {
-        if (solverUrl) {
+        if (!browserTried) {
+          browserTried = true;
+          const renewed = await renewInBrowser(current, { cookies, browser, signal });
+          if (renewed.page) return renewed.page;
+          browserFailure = renewed.failure || '';
+        }
+        if (solverUrl && !useDirect) {
           try {
             const solved = await solveWithFlareSolverr(solverUrl, current, cookiesFor(cookies, current), { signal });
             if (CHALLENGE_HTML.test(solved.html)) throw new Error('it returned the challenge page, not the site');
@@ -889,7 +978,7 @@ async function fetchPage(url, {
           }
         }
         try {
-          const stealth = await fetchWithCurlCffi(current, { headers, cookies: cookiesFor(cookies, current), signal, proxy: solverrProxy.curlProxyOptions() });
+          const stealth = await fetchWithCurlCffi(current, { headers, cookies: cookiesFor(cookies, current), signal, proxy: useDirect ? null : solverrProxy.curlProxyOptions() });
           if (stealth && stealth.status >= 200 && stealth.status < 300 && stealth.html && !CHALLENGE_HTML.test(stealth.html)) {
             // curl_cffi reports no domain: scoped to this host so a redirect can't carry them off.
             rememberSolverCookies(cookies, (stealth.cookies || []).map((c) => ({ ...c, domain: c.domain || new URL(current).hostname })));
@@ -901,11 +990,17 @@ async function fetchPage(url, {
           if (curlErr instanceof LoginRequiredError) throw curlErr;
           // curl_cffi isn't available or failed: the error below says what to do instead.
         }
+        if (useDirect) {
+          route.directFailed = true;
+          hop--;
+          continue;
+        }
       }
 
       if (cfChallenge) {
         throw new ChallengeError(
           `Cloudflare challenge on ${new URL(current).host}. `
+          + (browserFailure ? `Forum browser: ${browserFailure}. Log in under Forum logins. ` : '')
           + (solverFailure ? `Challenge solver failed: ${solverFailure}. ` : '')
           + 'Export fresh cookies (including cf_clearance) from your browser, '
           + 'and set the crawler User-Agent to that browser\'s exact User-Agent: Cloudflare only honours cf_clearance from the browser it was issued to.'
@@ -916,6 +1011,7 @@ async function fetchPage(url, {
       if (ddgChallenge) {
         throw new ChallengeError(
           `DDoS-Guard check on ${new URL(current).host}. `
+          + (browserFailure ? `Forum browser: ${browserFailure}. Log in under Forum logins. ` : '')
           + (solverFailure ? `Challenge solver failed: ${solverFailure}. ` : '')
           + 'Export fresh cookies (including the __ddg ones) from your browser, '
           + 'and set the crawler User-Agent to that browser\'s exact User-Agent.'
@@ -926,6 +1022,13 @@ async function fetchPage(url, {
       if (res.status === 403) throw new Error(forbiddenMessage(current, cookieHeader));
       throw new Error(`HTTP ${res.status} fetching ${current}`);
     }
+    const loginGone = isLoginPage(html)
+      || (isGuestPage(html) && loginCookieName(forHost(cookies, new URL(current).hostname).map((c) => c.name)));
+    if (loginGone && !browserTried) {
+      const renewed = await renewInBrowser(current, { cookies, browser, signal });
+      if (renewed.page) return renewed.page;
+    }
+    rememberSetCookies(cookies, res, current);
     assertNotLoginPage(current, html);
     return { url: current, html, warning: guestWarning(current, html, cookies) };
   }
@@ -938,7 +1041,20 @@ const CANCELLED = 'Cancelled';
 // Returns { pages, links, passwords, newCount, historyCount, maxPage, threadTitle, truncated, error,
 // cancelled, hasMorePages }. `onPage` hears about each page as it's read; aborting `signal` stops
 // the crawl and keeps what it found so far (error 'Cancelled'), unless it was still on the first page.
-async function crawl({
+async function crawl(options) {
+  // Pasted cookies are for one crawl and a guest crawl wants none: neither starts the browser.
+  const wanted = options.useSavedCookies && !options.cookiesText && !options.fetchImpl;
+  const browser = options.browser || (wanted
+    ? forumBrowser.createLease({ assertUrl: options.assertUrl || ytdlp.assertPublicUrlResolved, signal: options.signal })
+    : null);
+  try {
+    return await crawlPages({ ...options, browser });
+  } finally {
+    await browser?.close();
+  }
+}
+
+async function crawlPages({
   url,
   mode = 'follow',
   maxPages = DEFAULT_MAX_PAGES,
@@ -960,11 +1076,13 @@ async function crawl({
   signal,
   onPage = () => {},
   solverUrl = '',
+  directImpl,
+  browser = null,
 }) {
   const startUrl = resolveUrl(ytdlp.normalizeUrl(url), undefined);
   if (!startUrl) throw new Error('A valid http(s) URL is required');
   const limit = Math.min(Math.max(parseInt(maxPages, 10) || DEFAULT_MAX_PAGES, 1), MAX_PAGES_LIMIT);
-  const cookies = loadCookies({ cookiesText, useSavedCookies, siteHost: new URL(startUrl).hostname });
+  const { cookies, userAgent: browserUserAgent } = loadCookies({ cookiesText, useSavedCookies, siteHost: new URL(startUrl).hostname });
   let savedSolverUrl = '';
   let savedUserAgent = '';
   try {
@@ -979,7 +1097,9 @@ async function crawl({
   const activeUserAgent = (typeof userAgent === 'string' && userAgent.trim())
     ? userAgent.trim()
     : (savedUserAgent || USER_AGENT);
-  const fetchOpts = { cookies, fetchImpl, assertUrl, userAgent: activeUserAgent, retryBaseMs, signal, solverUrl: activeSolverUrl };
+  const fetchOpts = {
+    cookies, fetchImpl, assertUrl, userAgent: browserUserAgent || activeUserAgent, retryBaseMs, signal, solverUrl: activeSolverUrl, directImpl, browser, route: {},
+  };
 
   const pages = [];
   // Keyed by canonicalUrl, so a file linked through two mirror domains is listed once.
@@ -1421,6 +1541,11 @@ function resolveDirectDownloadUrl(url) {
   return url;
 }
 
+// What the forum browser may start from: the login already saved for the host.
+function savedCookiesFor(host) {
+  return host ? forHost(loadCookies({ useSavedCookies: true, siteHost: host }).cookies, host) : [];
+}
+
 module.exports = {
   DEFAULT_MAX_PAGES,
   MAX_PAGES_LIMIT,
@@ -1429,6 +1554,7 @@ module.exports = {
   parseCookiesContent,
   cookieHeaderFor,
   cookiesFor,
+  savedCookiesFor,
   getCrawlerCookiesStatus,
   saveCrawlerCookies,
   deleteCrawlerCookies,

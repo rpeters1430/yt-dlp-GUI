@@ -4,6 +4,8 @@ services:
     image: ghcr.io/rpeters1430/yt-dlp-gui:latest
     container_name: ytdlp-gui
     restart: unless-stopped
+    # Reaps what the forum browser leaves behind when it exits.
+    init: true
     ports:
       - "3000:3000"
     env_file:
