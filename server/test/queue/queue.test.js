@@ -143,6 +143,66 @@ test('a subtitle download error retries once without subtitles', async (t) => {
   assert.match(q.queue.getJob(id).log, /retrying without subtitles/);
 });
 
+function staleFixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-output-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'a.mp4');
+  fs.writeFileSync(file, 'old');
+  const fail = () => Object.assign(
+    new Error('ERROR: Postprocessing: Cannot cut video since the real and expected durations mismatch.'),
+    { staleOutput: file },
+  );
+  return { file, aside: `${file}.replaced`, fail };
+}
+
+test('a leftover output yt-dlp cannot reprocess is replaced by a fresh download', async (t) => {
+  const q = loadQueue(t);
+  q.queue.init(q.io);
+  const { file, aside, fail } = staleFixture(t);
+  q.state.download = async () => {
+    if (q.state.downloadCalls.length === 1) throw fail();
+    assert.ok(!fs.existsSync(file), 'the leftover is out of the way');
+    fs.writeFileSync(file, 'new');
+    return { filepath: file };
+  };
+  const id = q.queue.enqueue(URL_A);
+  await waitFor(() => finished(q, id));
+
+  assert.equal(statusOf(q, id), 'completed');
+  assert.equal(q.state.downloadCalls.length, 2);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'new');
+  assert.ok(!fs.existsSync(aside));
+  assert.match(q.queue.getJob(id).log, /downloading it again/);
+});
+
+test('a failed re-download puts the leftover output back and is not repeated', async (t) => {
+  const q = loadQueue(t);
+  q.queue.init(q.io);
+  const { file, aside, fail } = staleFixture(t);
+  q.state.download = async () => {
+    if (q.state.downloadCalls.length > 1) fs.writeFileSync(file, 'half');
+    throw fail();
+  };
+  const id = q.queue.enqueue(URL_A);
+  await waitFor(() => finished(q, id));
+
+  assert.equal(statusOf(q, id), 'failed');
+  assert.equal(q.state.downloadCalls.length, 2);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'old');
+  assert.ok(!fs.existsSync(aside));
+});
+
+test('a re-download cut short by a restart keeps the originally set-aside file', (t) => {
+  const staleOutput = require('../../src/services/staleOutput');
+  const { file, aside } = staleFixture(t);
+  staleOutput.setAside(file);
+  fs.writeFileSync(file, 'half');
+  staleOutput.setAside(file);
+  assert.equal(fs.readFileSync(aside, 'utf8'), 'old');
+  staleOutput.restore(file);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'old');
+});
+
 test('removing a job mid-download stops it and skips completion', async (t) => {
   const q = loadQueue(t);
   q.queue.init(q.io);

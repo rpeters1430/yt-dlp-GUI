@@ -10,6 +10,8 @@ const plexSync = require('./plexSync');
 const outputTemplate = require('./outputTemplate');
 const notify = require('./notify');
 const liveSplitter = require('./liveSplitter');
+const nasProcessing = require('./nasProcessing');
+const staleOutput = require('./staleOutput');
 
 // Computes total byte size across a completed download (or its split chunks) and checks for
 // a sidecar poster image so /api/library can sort and filter in SQL without statting every file.
@@ -571,13 +573,41 @@ async function runJob(job, signal) {
       }
     );
 
+    // Retries once from scratch when yt-dlp choked on an output file left by an earlier run.
+    const downloadFresh = async (opts) => {
+      try {
+        return await runDownload(opts);
+      } catch (e) {
+        const stale = e.staleOutput;
+        if (!stale || signal.aborted || !getJob(job.id)) throw e;
+        try {
+          staleOutput.setAside(stale);
+          nasProcessing.clearFailedWorkDirectory(opts.outputTemplate, opts);
+        } catch (moveError) {
+          appendLog(`WARNING: Couldn't move the leftover file aside: ${moveError.message}`);
+          throw e;
+        }
+        appendLog(`WARNING: The file from an earlier attempt can't be processed again (${e.message.replace(/^ERROR:\s*/, '')}); downloading it again`);
+        updateJob(job.id, { stage: 'Downloading again…', percent: 0, log: logLines.join('\n') });
+        lastPercent = -1;
+        let retried;
+        try {
+          retried = await runDownload(opts);
+          return retried;
+        } finally {
+          if (!retried || retried.stoppedByUser) staleOutput.restore(stale);
+          else staleOutput.discard(stale);
+        }
+      }
+    };
+
     let result;
     try {
       result = extraOptions.musicImportedFile && fs.existsSync(extraOptions.musicImportedFile)
         ? {filepath:extraOptions.musicImportedFile}
         : extraOptions.musicStagedFile && fs.existsSync(extraOptions.musicStagedFile)
         ? {filepath:extraOptions.musicStagedFile}
-        : await runDownload(resolvedOptions);
+        : await downloadFresh(resolvedOptions);
     } catch (e) {
       // A subtitle track that can't be fetched (usually YouTube rate-limiting caption
       // requests with HTTP 429) fails the whole yt-dlp run before the video is downloaded.
@@ -589,8 +619,9 @@ async function runJob(job, signal) {
       appendLog(`Command: ${retryCommand}`);
       updateJob(job.id, { command_args: retryCommand, stage: 'Retrying without subtitles…', percent: 0, log: logLines.join('\n') });
       lastPercent = -1;
-      result = await runDownload(resolvedOptions);
+      result = await downloadFresh(resolvedOptions);
     }
+    if (!result.stoppedByUser) staleOutput.discard(result.filepath);
 
     // Removed from the list mid-download (DELETE stops the process): there's no row left to
     // complete, tag, notify about or sync, so don't treat it as a finished download.

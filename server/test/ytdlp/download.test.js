@@ -61,6 +61,21 @@ test('parses progress, scales the video and audio passes, and resolves with the 
   assert.ok(logs.includes('[destination] /x/video.mp4'));
 });
 
+test('flags a post-processing failure as stale only when the output existed beforehand', async () => {
+  const file = path.join(sandbox, 'leftover.mp4');
+  const steps = [
+    { out: `DESTFILE ${file}` },
+    { err: 'ERROR: Postprocessing: Error opening input files: Invalid data found when processing input' },
+  ];
+  const fresh = await run({ steps, exit: 1 }).promise.catch((e) => e);
+  assert.match(fresh.message, /Invalid data found/);
+  assert.equal(fresh.staleOutput, undefined);
+
+  fs.writeFileSync(file, 'x');
+  const reused = await run({ steps, exit: 1 }).promise.catch((e) => e);
+  assert.equal(reused.staleOutput, file);
+});
+
 test('audio-only downloads report a single pass on the raw percentage', async () => {
   const { promise, progress } = run({
     steps: [{ out: 'YTDLP_PROGRESS  40.0%|1MiB/s|00:03' }, { out: '[ExtractAudio] Destination: a.mp3' }, { out: 'FILEPATH /x/a.mp3' }],

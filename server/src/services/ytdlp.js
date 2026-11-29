@@ -4,6 +4,7 @@ const dns = require('dns');
 const { spawn } = require('child_process');
 const siteProfiles = require('./siteProfiles');
 const nasProcessing = require('./nasProcessing');
+const staleOutput = require('./staleOutput');
 const { processingGate } = require('./processingGate');
 const solverrProxy = require('./solverrProxy');
 const poToken = require('./poToken');
@@ -1351,6 +1352,8 @@ async function download(url, options = {}, onProgress, onLog) {
     let filepath = null;
     // Only set by the after_move print, i.e. once yt-dlp has fully finished and moved the file.
     let finalFilepath = null;
+    // The output was already on disk before this run, so yt-dlp reuses it (see staleOutput).
+    let reusedOutput = false;
     let timedOut = false;
     let stalledQuietMs = 0;
 
@@ -1560,6 +1563,9 @@ async function download(url, options = {}, onProgress, onLog) {
 
         if (trimmed.startsWith('DESTFILE ')) {
           filepath = trimmed.slice('DESTFILE '.length).trim();
+          const { directory } = nasProcessing.workingPaths(options.outputTemplate || `${VIDEO_DIR}/${DEFAULT_OUTPUT_TEMPLATE}`, options);
+          reusedOutput = fs.existsSync(filepath)
+            || !!(directory && fs.existsSync(path.join(directory, path.relative(path.parse(filepath).root, filepath))));
           continue;
         }
 
@@ -1665,7 +1671,9 @@ async function download(url, options = {}, onProgress, onLog) {
         }
         console.error(`[${jobId}] Failed with exit code ${code}: ${errMsg}`);
         onLog && onLog(`[failed] Exit code ${code}: ${errMsg}`);
-        return reject(new Error(errMsg));
+        const error = new Error(errMsg);
+        if (reusedOutput && !options.isLive && staleOutput.isStaleOutputError(errMsg)) error.staleOutput = filepath;
+        return reject(error);
       }
       if (completedWithErrors) {
         console.warn(`[${jobId}] Exit code ${code} but output was saved -> ${finalFilepath}`);
