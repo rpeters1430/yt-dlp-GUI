@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Key, Copy, Eye, ShieldCheck } from 'lucide-react';
 import { api } from '../../api.js';
 import { formatBytes } from '../../format.js';
+import { copyText } from '../../clipboard.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { siteName } from './sites.js';
 
@@ -52,11 +53,14 @@ function CheckBadge({ check }) {
 }
 
 // The links of one finished crawl: filters, per-post grouping, selection, link checks and
-// hand-off. `onLinksChange(updater)` updates the crawl's links (seen flags, check results).
-export default function LinkResults({ crawl, onLinksChange, onWatch }) {
+// hand-off. `onContinue(page)` crawls on from a page. `onLinksChange(updater)` updates the crawl's links (seen flags, check results).
+export default function LinkResults({ crawl, onLinksChange, onWatch, onContinue, continueDisabled }) {
   const showToast = useToast();
   const result = crawl.result;
   const links = result.links;
+  // Where a thread crawl that stopped short left off.
+  const nextPage = result.readThrough > 0 && result.readThrough < result.maxPage && result.threadUrl?.includes('/threads/')
+    ? result.readThrough + 1 : null;
   const hasPosts = links.some((l) => l.postId);
   const prefs = useMemo(loadPrefs, []);
 
@@ -96,7 +100,7 @@ export default function LinkResults({ crawl, onLinksChange, onWatch }) {
     });
   }
 
-  useEffect(() => savePrefs({ target, packagePerPage }), [target, packagePerPage]);
+  useEffect(() => savePrefs({ target, packagePerPage, autostart }), [target, packagePerPage, autostart]);
 
   // One chip per site, however many mirror domains it was linked through.
   const hosts = useMemo(() => countBy(links, (l) => siteName(l.host)), [links]);
@@ -200,7 +204,7 @@ export default function LinkResults({ crawl, onLinksChange, onWatch }) {
   async function handleCopy() {
     if (urlsToSend.length === 0) return;
     try {
-      await navigator.clipboard.writeText(urlsToSend.join('\n'));
+      await copyText(urlsToSend.join('\n'));
       showToast(`Copied ${urlsToSend.length} link${urlsToSend.length === 1 ? '' : 's'}`);
     } catch {
       showToast('Clipboard is not available', { error: true });
@@ -216,7 +220,7 @@ export default function LinkResults({ crawl, onLinksChange, onWatch }) {
 
   async function copyPasswords(pws) {
     try {
-      await navigator.clipboard.writeText(pws.join('\n'));
+      await copyText(pws.join('\n'));
       showToast(`Copied archive password${pws.length > 1 ? 's' : ''}`);
     } catch {
       showToast('Clipboard is not available', { error: true });
@@ -287,9 +291,16 @@ export default function LinkResults({ crawl, onLinksChange, onWatch }) {
       {result.hasMorePages && (
         <div className="alert alert-warning">
           There are more pages than this crawl read{result.maxPage > result.pages.length ? ` (the thread has ${result.maxPage})` : ''}.
-          Choose another mode or more pages to include them; one crawl reads at most 25.
+          One crawl reads at most 25.
+          {' '}
+          {onContinue && nextPage ? (
+            <button type="button" className="btn-secondary small" onClick={() => onContinue(nextPage)} disabled={continueDisabled}>
+              Crawl from page {nextPage}
+            </button>
+          ) : 'Choose another mode or more pages to include them.'}
         </div>
       )}
+      {result.warning && <div className="alert alert-warning">{result.warning}</div>}
       {result.truncated && <div className="alert alert-warning">Stopped listing at 2,000 links.</div>}
       {result.error && <div className="alert alert-warning">Stopped early: {result.error}</div>}
 

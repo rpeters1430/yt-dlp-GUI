@@ -17,6 +17,7 @@ const MAX_PAGES_LIMIT = 25;
 const MAX_LINKS = 2000;
 const MAX_PAGE_BYTES = 5 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 20000;
+const PROXY_FETCH_TIMEOUT_MS = 120000;
 const MAX_REDIRECTS = 5;
 // Pause between page fetches so a multi-page crawl doesn't hammer the site.
 const PAGE_DELAY_MS = 1500;
@@ -28,7 +29,7 @@ const RETRY_STATUSES = new Set([429, 500, 502, 503, 504, 520, 521, 522, 524]);
 const ERROR_BODY_BYTES = 256 * 1024;
 const USER_AGENT = process.platform === 'win32'
   ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
-  : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
+  : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
 const VIDEO_EXT = /\.(?:mp4|m4v|webm|mkv|mov|avi|wmv|flv|ts|m3u8|mpd)(?:$|[?#])/i;
 const AUDIO_EXT = /\.(?:mp3|m4a|aac|flac|opus|ogg|wav)(?:$|[?#])/i;
@@ -51,8 +52,10 @@ function parseNetscapeCookies(text) {
       // Fallback: split on whitespace (for copy-pasted or spaces-formatted Netscape cookies)
       // The first 6 tokens are domain, includeSubdomains, path, secure, expiry, name.
       // Token 7+ is the cookie value (which may contain spaces or symbols).
+      // The TRUE/FALSE columns tell it apart from a "name=value; ..." header with six or more cookies.
       const tokens = line.trim().split(/\s+/);
-      if (tokens.length >= 6) {
+      const isFlag = (v) => /^(?:true|false)$/i.test(v || '');
+      if (tokens.length >= 6 && isFlag(tokens[1]) && isFlag(tokens[3])) {
         parts = [...tokens.slice(0, 6), tokens.slice(6).join(' ')];
       } else {
         continue;
@@ -72,6 +75,13 @@ function parseNetscapeCookies(text) {
   return cookies;
 }
 
+// Unix seconds, with 0 for a session cookie. Exports also use -1 for those, and some milliseconds.
+function normalizeExpiry(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n > 1e11 ? Math.floor(n / 1000) : n;
+}
+
 // Parses cookies from Netscape format, JSON array (Cookie-Editor format), or key=value headers.
 function parseCookiesContent(text) {
   const trimmed = String(text || '').trim();
@@ -81,7 +91,9 @@ function parseCookiesContent(text) {
   if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed);
-      const list = Array.isArray(parsed) ? parsed : Object.entries(parsed).map(([k, v]) => ({ name: k, value: String(v) }));
+      // An array, a { cookies: [...] } wrapper (Playwright's storage state), or a name -> value map.
+      const wrapped = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.cookies) ? parsed.cookies : null);
+      const list = wrapped || Object.entries(parsed).map(([k, v]) => ({ name: k, value: String(v) }));
       const cookies = [];
       for (const item of list) {
         if (!item || !item.name) continue;
@@ -89,7 +101,7 @@ function parseCookiesContent(text) {
           domain: (item.domain || '').toLowerCase().replace(/^\./, ''),
           path: item.path || '/',
           secure: Boolean(item.secure),
-          expiry: Number(item.expirationDate || item.expiry || 0),
+          expiry: normalizeExpiry(item.expirationDate ?? item.expires ?? item.expiry),
           name: item.name,
           value: String(item.value ?? ''),
         });
@@ -107,7 +119,7 @@ function parseCookiesContent(text) {
   // Raw header fallback: "name=val; name2=val2"
   if (trimmed.includes('=')) {
     const cookies = [];
-    for (const part of trimmed.split(';')) {
+    for (const part of trimmed.replace(/^cookie:\s*/i, '').split(';')) {
       const p = part.trim();
       if (!p || !p.includes('=')) continue;
       const [k, ...v] = p.split('=');
@@ -236,11 +248,16 @@ const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'",
 function decodeEntities(s) {
   return s.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, name) => {
     if (ENTITIES[name] !== undefined) return ENTITIES[name];
-    if (/^#x/i.test(name)) return String.fromCodePoint(parseInt(name.slice(2), 16));
-    if (/^#/.test(name)) return String.fromCodePoint(parseInt(name.slice(1), 10));
-    return m;
+    if (!name.startsWith('#')) return m;
+    const code = /^#x/i.test(name) ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+    // Past the last code point fromCodePoint throws, which would end the whole crawl.
+    return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
   });
 }
+
+// Hosts that keep the decryption key or file id after the '#': without it the link is useless.
+// Everywhere else a fragment is only a position on the page.
+const FRAGMENT_HOST = /^(?:www\.)?(?:mega\.(?:nz|co\.nz|io)|transfer\.it|drive\.proton\.me|send\.vis\.ee|wormhole\.app)$/i;
 
 function resolveUrl(raw, baseUrl) {
   if (!raw) return null;
@@ -249,7 +266,7 @@ function resolveUrl(raw, baseUrl) {
   try {
     const u = new URL(value, baseUrl);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    u.hash = '';
+    if (!FRAGMENT_HOST.test(u.hostname)) u.hash = '';
     return u.toString();
   } catch {
     return null;
@@ -273,17 +290,17 @@ function unwrapRedirect(url) {
   return url;
 }
 
-const BARE_HOST_REGEX = /\b((?:(?:https?:\/\/)?(?:[a-z0-9-]+\.)?(?:pixeldrain\.com|gofile\.io|turbo\.cr|saint2\.su|1fichier\.com|rapidgator\.net|mediafire\.com|krakenfiles\.com|workupload\.com|send\.cm|qiwi\.gg|terabox\.com|teraboxapp\.com|katfile\.com|filecrypt\.(?:cc|co)|buzzheavier\.com|fastupload\.io|catbox\.moe|quax\.is|mega\.(?:nz|co\.nz)|(?:bunkr|filester|cyberdrop)\.[a-z]{2,8}))\/[^\s"'<>()[\]{}]+)/gi;
+const BARE_HOST_REGEX = /\b((?:(?:https?:\/\/)?(?:[a-z0-9-]+\.)?(?:pixeldrain\.com|pixeldra\.in|gofile\.io|turbo\.cr|saint2\.su|1fichier\.com|rapidgator\.net|mediafire\.com|krakenfiles\.com|workupload\.com|send\.cm|qiwi\.gg|terabox\.com|teraboxapp\.com|katfile\.com|filecrypt\.(?:cc|co)|buzzheavier\.com|fastupload\.io|catbox\.moe|quax\.is|mega\.(?:nz|co\.nz)|(?:bunkr|filester|cyberdrop)\.[a-z]{2,8}))\/[^\s"'<>()[\]{}]+)/gi;
 
 // \b keeps words like "bypass:" and "compass =" from reading as a password label.
 const PASSWORD_PATTERNS = [
-  /\b(?:archive\s*)?pass(?:word)?\s*(?:is|:|=)\s*["']([^"'\n<]{2,60})["']/gi,
-  /\bpw\s*(?:is|:|=)\s*["']([^"'\n<]{2,60})["']/gi,
-  /\b(?:archive\s*)?pass(?:word)?\s*(?:is|:|=)\s*["']?([^\s"'\n<>]+)/gi,
-  /\bpw\s*(?:is|:|=)\s*["']?([^\s"'\n<>]+)/gi,
-  /\bpass\s*(?:is|:|=)\s*["']?([^\s"'\n<>]+)/gi,
-  /contrase[ñn]a\s*(?:is|:|=)\s*["']?([^\s"'\n<>]+)/gi,
-  /mot\s*de\s*passe\s*(?:is|:|=)\s*["']?([^\s"'\n<>]+)/gi,
+  /\b(?:archive\s*)?pass(?:word)?\s*(?:is\b|:|=)\s*["']([^"'\n<]{2,60})["']/gi,
+  /\bpw\s*(?:is\b|:|=)\s*["']([^"'\n<]{2,60})["']/gi,
+  /\b(?:archive\s*)?pass(?:word)?\s*(?:is\b|:|=)\s*["']?([^\s"'\n<>]+)/gi,
+  /\bpw\s*(?:is\b|:|=)\s*["']?([^\s"'\n<>]+)/gi,
+  /\bpass\s*(?:is\b|:|=)\s*["']?([^\s"'\n<>]+)/gi,
+  /contrase[ñn]a\s*(?:is\b|:|=)\s*["']?([^\s"'\n<>]+)/gi,
+  /mot\s*de\s*passe\s*(?:is\b|:|=)\s*["']?([^\s"'\n<>]+)/gi,
 ];
 
 const IGNORE_PASSWORDS = new Set([
@@ -305,7 +322,8 @@ function extractPasswords(text) {
   return [...found];
 }
 
-const BASE64_PATTERN = /(?:[A-Za-z0-9+/_-]{4}){4,}(?:[A-Za-z0-9+/_-]{2}==|[A-Za-z0-9+/_-]{3}=)?/g;
+// The padding is optional: posters often leave it off.
+const BASE64_PATTERN = /[A-Za-z0-9+/_-]{16,}={0,2}/g;
 
 function extractBase64Links(text) {
   if (!text) return [];
@@ -314,10 +332,8 @@ function extractBase64Links(text) {
   for (const candidate of matches) {
     if (candidate.length < 16) continue;
     try {
-      const normalized = candidate.replace(/-/g, '+').replace(/_/g, '/');
-      const padLen = (-normalized.length % 4 + 4) % 4;
-      const padded = normalized + '='.repeat(padLen);
-      const decoded = Buffer.from(padded, 'base64').toString('utf8');
+      // Node's decoder takes either alphabet, with or without padding.
+      const decoded = Buffer.from(candidate, 'base64').toString('utf8');
       for (const m of decoded.matchAll(/https?:\/\/[^\s"'<>()[\]{}]+/gi)) {
         const clean = m[0].replace(/[.,;:!?]+$/, '');
         if (clean && !found.includes(clean)) {
@@ -342,7 +358,8 @@ function extractBase64Links(text) {
 const BOT_AUTHORS = new Set(['sussybot']);
 // XenForo's post container. Pages without one are read whole, minus PAGE_CHROME.
 const POST_SELECTOR = 'article.message--post';
-const QUOTE_SELECTOR = '.bbCodeBlock--quote, blockquote';
+// XenForo 1 wraps the post itself in <blockquote class="messageText">, so that one isn't a quote.
+const QUOTE_SELECTOR = '.bbCodeBlock--quote, blockquote:not(.messageText)';
 // Site furniture and signatures: their links (ads, socials, "similar threads") are never the
 // content being grabbed.
 const PAGE_CHROME = 'header, nav, footer, aside, .message-signature, .p-breadcrumbs, .block--similarContents';
@@ -380,7 +397,8 @@ function cleanThreadTitle(title) {
 
 function parseThreadUrl(rawUrl) {
   const url = (rawUrl || '').split('?')[0].split('#')[0].replace(/\/+$/, '');
-  const match = url.match(/^(https?:\/\/[^/]+\/threads\/[^/]+)(?:\/page-(\d+))?$/i);
+  // The forum may live under a path (/community/threads/...). Permalinks count as the thread.
+  const match = url.match(/^(https?:\/\/[^/]+(?:\/[^/]+)*?\/threads\/[^/]+)(?:\/page-(\d+)|\/post-\d+|\/latest|\/unread)?$/i);
   if (match) {
     const base = match[1].replace(/\/+$/, '') + '/';
     const page = match[2] ? parseInt(match[2], 10) : 1;
@@ -409,6 +427,16 @@ function detectMaxPage(html, currentPage = 1, baseUrl = '') {
   } catch {
     // No base URL: the pageNav markup above is all there is to go on
   }
+  // The page navigation itself counts whatever the thread's current slug is (renamed threads).
+  const $ = cheerio.load(html);
+  $('.pageNav-page, .pageNav-page a').each((_, el) => {
+    const n = Number($(el).text().trim());
+    if (Number.isInteger(n) && n > 0 && n < 100000) pages.push(n);
+  });
+  $('.pageNavSimple-el--current').each((_, el) => {
+    const n = Number(($(el).text().match(/(\d+)\s*$/) || [])[1]);
+    if (Number.isInteger(n) && n > 0 && n < 100000) pages.push(n);
+  });
   if (!threadPath) return Math.max(...pages);
   const escaped = threadPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   for (const m of html.matchAll(new RegExp(`${escaped}/page-(\\d+)["'/?#]`, 'gi'))) {
@@ -417,6 +445,8 @@ function detectMaxPage(html, currentPage = 1, baseUrl = '') {
   }
   return Math.max(...pages);
 }
+
+const SHORTENED_URL_TEXT = /^\s*(?:https?:\/\/|www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+\/?\S*(?:\.\.\.|…)/i;
 
 function attr(tag, name) {
   const m = tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
@@ -464,8 +494,14 @@ function extractLinks(html, baseUrl, options = {}) {
 
   for (const $block of blocks) {
     const info = posts.length ? postInfo($block) : { postId: '', author: '' };
+    // A long URL used as link text is shown shortened ("https://host/d/abc..."). The href has
+    // the real one; read as text it would come out as a second, broken link.
+    const $text = $block.clone();
+    $text.find('a[href]').filter((_, el) => SHORTENED_URL_TEXT.test($(el).text())).remove();
+    // <wbr> and zero-width spaces only mark where a long word may wrap.
+    const markup = ($text.html() || '').replace(/<wbr[^>]*>|\u200b|\u2060|\ufeff|&#x200b;|&#x2060;|&#xfeff;/gi, '');
     // Tags become spaces so "Password: abc<br>Mirror" doesn't read as one word.
-    const text = decodeEntities(($block.html() || '').replace(/<[^>]+>/g, ' '));
+    const text = decodeEntities(markup.replace(/<[^>]+>/g, ' '));
     const passwords = extractPasswords(text);
     for (const pw of passwords) allPasswords.add(pw);
     const seen = new Set();
@@ -529,7 +565,8 @@ const KNOWN_HOSTERS = [
   'mediafire.com', 'drive.google.com', 'dropbox.com', 'krakenfiles.com', 'workupload.com', 'send.cm', 'qiwi.gg',
   'terabox.com', 'teraboxapp.com', 'katfile.com', 'coomer.su', 'coomer.party', 'kemono.su', 'kemono.party',
   'filedm.com', 'streamtape.com', 'doodstream.com', 'vidoza.net', 'turbo.cr', 'filecrypt.cc', 'filecrypt.co',
-  'buzzheavier.com', 'fastupload.io', 'catbox.moe', 'quax.is',
+  'buzzheavier.com', 'fastupload.io', 'catbox.moe', 'quax.is', 'pixeldra.in', 'mega.io', 'transfer.it', 'saint2.cr',
+  'coomer.st', 'kemono.cr', 'cyberfile.me', 'ranoz.gg', 'files.fm', 'wetransfer.com', 'we.tl',
 ];
 // Hosts that rotate through TLDs (bunkr.si, bunkr.fi, bunkr.black, ...): one file, many URLs.
 const MIRROR_FAMILY = /^(?:[a-z0-9-]+\.)*(bunkrr?|cyberdrop|filester)\.[a-z]{2,8}$/;
@@ -546,12 +583,14 @@ function canonicalUrl(url) {
   let host = u.hostname.toLowerCase().replace(/^www\./, '');
   const family = host.match(MIRROR_FAMILY);
   if (family) host = family[1] === 'bunkrr' ? 'bunkr' : family[1];
+  if (host === 'pixeldra.in') host = 'pixeldrain.com';
+  const fragment = FRAGMENT_HOST.test(u.hostname) ? u.hash : '';
   for (const key of [...u.searchParams.keys()]) {
     if (/^(?:utm_.*|fbclid|gclid)$/i.test(key)) u.searchParams.delete(key);
   }
   const query = u.searchParams.toString();
   const pathname = u.pathname.replace(/\/+$/, '') || '/';
-  return `${host}${u.port ? `:${u.port}` : ''}${pathname}${query ? `?${query}` : ''}`;
+  return `${host}${u.port ? `:${u.port}` : ''}${pathname}${query ? `?${query}` : ''}${fragment}`;
 }
 
 const SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'gov', 'edu', 'ac']);
@@ -624,6 +663,47 @@ function isCloudflareChallenge(res, body) {
 function isDdosGuardChallenge(res, body) {
   if (!/ddos-guard/i.test(res.headers.get('server') || '')) return false;
   return /<title>\s*DDoS-Guard|check\.ddos-guard|ddos-guard\.net\/(?:js|static)/i.test(body);
+}
+
+// A challenge page recognised from its HTML alone: some are served with status 200, and a solver
+// or curl_cffi answer has no headers to go by.
+const CHALLENGE_HTML = /<title>\s*(?:Just a moment|DDoS-Guard)/i;
+
+// Thrown when a site's bot check stands in the way. Thread watches wait before asking it again.
+class ChallengeError extends Error {
+  constructor(message, host) {
+    super(message);
+    this.challengeHost = host;
+  }
+}
+
+// XenForo's login cookie is <prefix>_user, next to <prefix>_csrf or <prefix>_session. The prefix
+// is "xf" unless the forum chose its own. Returns the cookie's name, or ''.
+function loginCookieName(names) {
+  const all = new Set(names);
+  return names.find((n) => {
+    if (n === 'xf_user') return true;
+    if (!n.endsWith('_user')) return false;
+    const prefix = n.slice(0, -'_user'.length);
+    return all.has(`${prefix}_csrf`) || all.has(`${prefix}_session`);
+  }) || '';
+}
+
+class LoginRequiredError extends Error {}
+
+// XenForo says on <html> which page it rendered, so a login form isn't read as an empty thread.
+function assertNotLoginPage(url, html) {
+  if (!/<html\b[^>]*\bdata-template=["']login["']/i.test(html)) return;
+  throw new LoginRequiredError(`${new URL(url).host} asked for a login. Sign in again in your browser and export fresh cookies under Crawler cookies.`);
+}
+
+// Set when login cookies were sent but the forum still treated the crawler as a guest, who often
+// sees a thread with its links hidden.
+function guestWarning(url, html, cookies) {
+  if (!/<html\b[^>]*\bdata-logged-in=["']false["']/i.test(html)) return '';
+  const login = loginCookieName(cookiesFor(cookies, url).map((c) => c.name));
+  if (!login) return '';
+  return `${new URL(url).host} didn't accept the saved login (${login}), so links may be hidden. Export fresh cookies.`;
 }
 
 // Cookies a site sets during a crawl (DDoS-Guard's __ddg*, a refreshed XenForo session) are
@@ -702,7 +782,7 @@ function forbiddenMessage(url, cookieHeader) {
       + '(cookies exported from an old domain of the site don\'t count).';
   }
   const xenforo = names.some((n) => n.startsWith('xf_'));
-  const login = names.includes('xf_user');
+  const login = loginCookieName(names);
   return `HTTP 403 from ${host} with ${names.length} cookie${names.length === 1 ? '' : 's'} sent (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', ...' : ''}). `
     + (xenforo && !login
       ? 'There is no xf_user among them, the cookie that keeps you logged in: sign in with "Stay logged in" ticked, then export again.'
@@ -721,10 +801,10 @@ function retryAfterMs(res) {
 
 // Rate limits, server errors and network failures are retried with backoff. A Cloudflare or
 // DDoS-Guard 403/503 isn't: it's a challenge, and asking again only gets the same challenge.
-async function requestWithRetry(url, init, { fetchImpl, retryBaseMs, signal }) {
+async function requestWithRetry(url, init, { fetchImpl, retryBaseMs, signal, timeoutMs = FETCH_TIMEOUT_MS }) {
   for (let attempt = 0; ; attempt++) {
     const last = attempt >= FETCH_RETRIES;
-    const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(timeoutMs);
     let res;
     try {
       res = await fetchImpl(url, { ...init, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
@@ -747,6 +827,9 @@ async function requestWithRetry(url, init, { fetchImpl, retryBaseMs, signal }) {
 async function fetchPage(url, {
   cookies, fetchImpl = solverrProxy.proxiedFetch, assertUrl = ytdlp.assertPublicUrlResolved, userAgent, retryBaseMs = RETRY_BASE_MS, signal, solverUrl, referer,
 }) {
+  // Through the Solverr proxy a request can include a whole challenge solve; giving up early
+  // would only retry it and start another.
+  const timeoutMs = fetchImpl === solverrProxy.proxiedFetch && solverrProxy.isActive() ? PROXY_FETCH_TIMEOUT_MS : FETCH_TIMEOUT_MS;
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     await assertUrl(current);
@@ -763,16 +846,28 @@ async function fetchPage(url, {
     if (referer) headers.Referer = referer;
     const cookieHeader = cookieHeaderFor(cookies, current);
     if (cookieHeader) headers.Cookie = cookieHeader;
-    const res = await requestWithRetry(current, { headers, redirect: 'manual' }, { fetchImpl, retryBaseMs, signal });
+    const res = await requestWithRetry(current, { headers, redirect: 'manual' }, { fetchImpl, retryBaseMs, signal, timeoutMs });
     rememberSetCookies(cookies, res, current);
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
-      current = new URL(res.headers.get('location'), current).toString();
+      const next = new URL(res.headers.get('location'), current);
+      next.hash = '';
+      current = next.toString();
+      await res.body?.cancel();
       continue;
     }
-    if (!res.ok) {
-      const body = await readCapped(res, ERROR_BODY_BYTES).catch(() => '');
-      const cfChallenge = isCloudflareChallenge(res, body);
-      const ddgChallenge = isDdosGuardChallenge(res, body);
+    let html = null;
+    if (res.ok) {
+      const type = res.headers.get('content-type') || '';
+      if (type && !/html|xml|text\/plain/i.test(type)) {
+        await res.body?.cancel();
+        throw new Error(`Not a web page (${type.split(';')[0]})`);
+      }
+      html = await readCapped(res, MAX_PAGE_BYTES);
+    }
+    if (html === null || CHALLENGE_HTML.test(html)) {
+      const body = html ?? await readCapped(res, ERROR_BODY_BYTES).catch(() => '');
+      const ddgChallenge = isDdosGuardChallenge(res, body) || (html !== null && /<title>\s*DDoS-Guard/i.test(html));
+      const cfChallenge = !ddgChallenge && (html !== null || isCloudflareChallenge(res, body));
 
       let solverFailure = null;
       // Attempt challenge solving via Solverr or stealth curl_cffi fallback
@@ -780,48 +875,59 @@ async function fetchPage(url, {
         if (solverUrl) {
           try {
             const solved = await solveWithFlareSolverr(solverUrl, current, cookiesFor(cookies, current), { signal });
-            if (solved && solved.html) {
+            if (CHALLENGE_HTML.test(solved.html)) throw new Error('it returned the challenge page, not the site');
+            if (solved.html) {
               rememberSolverCookies(cookies, solved.cookies);
-              return { url: solved.url, html: solved.html, userAgent: solved.userAgent };
+              assertNotLoginPage(solved.url, solved.html);
+              return { url: solved.url, html: solved.html, userAgent: solved.userAgent, warning: guestWarning(solved.url, solved.html, cookies) };
             }
           } catch (solverErr) {
+            if (signal?.aborted) throw signal.reason;
+            if (solverErr instanceof LoginRequiredError) throw solverErr;
             solverFailure = solverErr.message;
             console.warn(`[linkgrabber] solver at ${solverUrl} failed: ${solverErr.message}`);
           }
         }
         try {
           const stealth = await fetchWithCurlCffi(current, { headers, cookies: cookiesFor(cookies, current), signal, proxy: solverrProxy.curlProxyOptions() });
-          if (stealth && stealth.status >= 200 && stealth.status < 300 && stealth.html) {
-            rememberSolverCookies(cookies, stealth.cookies);
-            return { url: current, html: stealth.html };
+          if (stealth && stealth.status >= 200 && stealth.status < 300 && stealth.html && !CHALLENGE_HTML.test(stealth.html)) {
+            // curl_cffi reports no domain: scoped to this host so a redirect can't carry them off.
+            rememberSolverCookies(cookies, (stealth.cookies || []).map((c) => ({ ...c, domain: c.domain || new URL(current).hostname })));
+            assertNotLoginPage(current, stealth.html);
+            return { url: current, html: stealth.html, warning: guestWarning(current, stealth.html, cookies) };
           }
-        } catch { /* curl_cffi not available or failed */ }
+        } catch (curlErr) {
+          if (signal?.aborted) throw signal.reason;
+          if (curlErr instanceof LoginRequiredError) throw curlErr;
+          // curl_cffi isn't available or failed: the error below says what to do instead.
+        }
       }
 
       if (cfChallenge) {
-        throw new Error(
+        throw new ChallengeError(
           `Cloudflare challenge on ${new URL(current).host}. `
           + (solverFailure ? `Challenge solver failed: ${solverFailure}. ` : '')
           + 'Export fresh cookies (including cf_clearance) from your browser, '
           + 'and set the crawler User-Agent to that browser\'s exact User-Agent: Cloudflare only honours cf_clearance from the browser it was issued to.'
-          + (solverUrl ? '' : ' Or configure a Challenge Solver (FlareSolverr/Solverr) URL in Settings.')
+          + (solverUrl ? '' : ' Or configure a Challenge Solver (FlareSolverr/Solverr) URL in Settings.'),
+          new URL(current).host,
         );
       }
       if (ddgChallenge) {
-        throw new Error(
+        throw new ChallengeError(
           `DDoS-Guard check on ${new URL(current).host}. `
           + (solverFailure ? `Challenge solver failed: ${solverFailure}. ` : '')
           + 'Export fresh cookies (including the __ddg ones) from your browser, '
           + 'and set the crawler User-Agent to that browser\'s exact User-Agent.'
-          + (solverUrl ? '' : ' Or configure a Challenge Solver (FlareSolverr/Solverr) URL in Settings.')
+          + (solverUrl ? '' : ' Or configure a Challenge Solver (FlareSolverr/Solverr) URL in Settings.'),
+          new URL(current).host,
         );
       }
       if (res.status === 403) throw new Error(forbiddenMessage(current, cookieHeader));
       throw new Error(`HTTP ${res.status} fetching ${current}`);
     }
-    const type = res.headers.get('content-type') || '';
-    if (type && !/html|xml|text\/plain/i.test(type)) throw new Error(`Not a web page (${type.split(';')[0]})`);
-    return { url: current, html: await readCapped(res, MAX_PAGE_BYTES) };
+    assertNotLoginPage(current, html);
+    return { url: current, html, warning: guestWarning(current, html, cookies) };
   }
   throw new Error('Too many redirects');
 }
@@ -858,8 +964,7 @@ async function crawl({
   const startUrl = resolveUrl(ytdlp.normalizeUrl(url), undefined);
   if (!startUrl) throw new Error('A valid http(s) URL is required');
   const limit = Math.min(Math.max(parseInt(maxPages, 10) || DEFAULT_MAX_PAGES, 1), MAX_PAGES_LIMIT);
-  const siteHost = hostOf(startUrl);
-  const cookies = loadCookies({ cookiesText, useSavedCookies, siteHost });
+  const cookies = loadCookies({ cookiesText, useSavedCookies, siteHost: new URL(startUrl).hostname });
   let savedSolverUrl = '';
   let savedUserAgent = '';
   try {
@@ -875,7 +980,6 @@ async function crawl({
     ? userAgent.trim()
     : (savedUserAgent || USER_AGENT);
   const fetchOpts = { cookies, fetchImpl, assertUrl, userAgent: activeUserAgent, retryBaseMs, signal, solverUrl: activeSolverUrl };
-  const threadInfo = parseThreadUrl(startUrl);
 
   const pages = [];
   // Keyed by canonicalUrl, so a file linked through two mirror domains is listed once.
@@ -886,19 +990,30 @@ async function crawl({
   let truncated = false;
   let error = null;
   let pagesPlanned = 1;
-  const failed = (err) => (signal?.aborted ? CANCELLED : err.message);
+  let challengeHost = null;
+  const failed = (err) => {
+    challengeHost = err.challengeHost || null;
+    return signal?.aborted ? CANCELLED : err.message;
+  };
 
   // 1. Fetch initial page
   const firstPage = await fetchPage(startUrl, fetchOpts);
   if (firstPage.userAgent) fetchOpts.userAgent = firstPage.userAgent;
   visited.add(firstPage.url);
   visited.add(startUrl);
+  // Where the redirects ended is what counts: a forum that changed domain, a renamed thread, or
+  // a permalink that lands on a page of it.
+  const siteHost = hostOf(firstPage.url);
+  const landed = parseThreadUrl(firstPage.url);
+  const threadInfo = landed.isThread ? landed : parseThreadUrl(startUrl);
+  let warning = firstPage.warning || '';
 
   const firstTitle = pageTitle(firstPage.html);
   const detectedMaxPage = detectMaxPage(firstPage.html, threadInfo.page, threadInfo.isThread ? threadInfo.baseUrl : '');
 
   function addPage(page, pageNumber) {
     if (page.userAgent) fetchOpts.userAgent = page.userAgent;
+    if (page.warning) warning = page.warning;
     pages.push({ url: page.url, title: pageTitle(page.html), page: pageNumber });
     const extracted = extractLinks(page.html, page.url, { skipQuotes, skipBots, decodeBase64 });
     for (const pw of (extracted.passwords || [])) {
@@ -931,6 +1046,8 @@ async function crawl({
   // 2. Fetch remaining pages based on mode
   const threadMode = threadInfo.isThread && ['all', 'last', 'range'].includes(mode);
   let hasMorePages;
+  // The last page before the first one that was asked for but not read (0 when none was).
+  let readThrough = 0;
   if (threadMode) {
     // Every page the mode asks for, before the per-crawl cap; whatever isn't crawled from it
     // (cap, link limit or a failed page) is what hasMorePages reports.
@@ -978,6 +1095,10 @@ async function crawl({
     }
     const crawledPages = new Set(pages.map((p) => p.page));
     hasMorePages = requested.some((p) => !crawledPages.has(p));
+    for (const p of requested) {
+      if (!crawledPages.has(p)) break;
+      readThrough = p;
+    }
   } else {
     pagesPlanned = mode === 'single' ? 1 : limit;
     addPage(firstPage, threadInfo.page);
@@ -1006,6 +1127,7 @@ async function crawl({
       lastPage = pageNumber;
       next = sameSiteNext(page.html, page.url);
     }
+    readThrough = lastPage;
     hasMorePages = Boolean(next && !visited.has(next)) || (threadInfo.isThread && detectedMaxPage > lastPage);
   }
 
@@ -1026,10 +1148,14 @@ async function crawl({
     newCount,
     historyCount: allLinks.length - newCount,
     maxPage: detectedMaxPage,
+    readThrough,
     threadUrl: threadInfo.isThread ? threadInfo.baseUrl : firstPage.url,
     threadTitle: cleanThreadTitle(firstTitle),
     truncated,
     error,
+    // Set when a bot check stopped the crawl part way.
+    challengeHost,
+    warning,
     cancelled: error === CANCELLED,
     hasMorePages,
   };
@@ -1288,7 +1414,7 @@ async function sendToAria2(urls, { rpcUrl, secret, dir, fetchImpl = fetch }) {
 
 function resolveDirectDownloadUrl(url) {
   if (!url || typeof url !== 'string') return url;
-  const pdMatch = url.match(/^https?:\/\/(?:[a-zA-Z0-9-]+\.)?pixeldrain\.com\/u\/([a-zA-Z0-9_-]+)/i);
+  const pdMatch = url.match(/^https?:\/\/(?:[a-zA-Z0-9-]+\.)?(?:pixeldrain\.com|pixeldra\.in)\/u\/([a-zA-Z0-9_-]+)/i);
   if (pdMatch) {
     return `https://pixeldrain.com/api/file/${pdMatch[1]}?download`;
   }

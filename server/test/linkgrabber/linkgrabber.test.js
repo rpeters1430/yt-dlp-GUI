@@ -323,3 +323,121 @@ test('checkDueWatches checks enabled watches whose interval has passed', async (
   assert.deepEqual(checked.sort(), [due.id, never.id].sort());
   assert.ok(!checked.includes(recent.id) && !checked.includes(off.id));
 });
+
+// --- watch regressions -------------------------------------------------------------------
+
+async function fakeJd(t, send, respond = (res) => res.end('success')) {
+  const received = [];
+  const jd = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => { received.push(new URLSearchParams(body)); respond(res); });
+  });
+  await new Promise((resolve) => jd.listen(0, '127.0.0.1', resolve));
+  t.after(() => jd.close());
+  send.saveSetting('jdUrl', `http://127.0.0.1:${jd.address().port}`);
+  return received;
+}
+
+test('a watch far behind a thread catches up over several checks instead of skipping pages', async (t) => {
+  const { db, watches } = load(t);
+  const pages = { [THREAD]: `${nav(60)}${post(1, 'x')}` };
+  for (let p = 2; p <= 60; p++) pages[`${THREAD}page-${p}`] = `${nav(60)}${post(p, 'x')}`;
+  const { offline, calls } = site(pages);
+  const w = watches.createWatch({ url: THREAD, lastN: 2 });
+  db.prepare('UPDATE linkgrabber_watches SET last_max_page = 2 WHERE id = ?').run(w.id);
+  const reached = [];
+  for (let i = 0; i < 3; i++) reached.push((await watches.checkWatch(w.id, { crawlOptions: offline })).lastMaxPage);
+  assert.deepEqual(reached, [25, 48, 60]);
+  for (let p = 2; p <= 60; p++) assert.ok(calls.includes(`${THREAD}page-${p}`), `page ${p} was read`);
+});
+
+test('a failed send is not reported as sent, and its pages are read again', async (t) => {
+  const { watches, send } = load(t);
+  let down = true;
+  const received = await fakeJd(t, send, (res) => { res.statusCode = down ? 500 : 200; res.end(); });
+  const { offline } = site({ [THREAD]: post(1, '<a href="https://gofile.io/d/A">a</a>') });
+  const w = watches.createWatch({ url: THREAD, lastN: 1, target: 'jdownloader', packagePerPage: false });
+  const first = await watches.checkWatch(w.id, { crawlOptions: offline });
+  assert.equal(first.found, 0);
+  assert.equal(first.lastMaxPage, 0);
+  assert.match(first.lastError, /HTTP 500/);
+  down = false;
+  const second = await watches.checkWatch(w.id, { crawlOptions: offline });
+  assert.equal(second.found, 1);
+  assert.equal(second.lastError, null);
+  assert.equal(received.length, 2);
+});
+
+test('link types match whole sites and override "file hosts only"', async (t) => {
+  const { watches } = load(t);
+  const { offline } = site({ [THREAD]: post(1, `<a href="https://x.com/p">x</a> <a href="https://www.dropbox.com/s/1">d</a>
+    <a href="https://omega.example/1">o</a> <a href="https://cdn.redgifs.com/w/1">r</a>`) });
+  const w = watches.createWatch({ url: THREAD, lastN: 1, linkTypes: 'dropbox, mega, redgifs' });
+  assert.equal((await watches.checkWatch(w.id, { crawlOptions: offline })).found, 2);
+});
+
+test('deleting a report-only watch\'s stored crawl does not report its links again', async (t) => {
+  const { watches, crawls } = load(t);
+  const { offline } = site({ [THREAD]: post(1, '<a href="https://gofile.io/d/A">a</a>') });
+  const w = watches.createWatch({ url: THREAD, lastN: 1 });
+  const first = await watches.checkWatch(w.id, { crawlOptions: offline });
+  assert.equal(first.found, 1);
+  assert.equal(crawls.deleteCrawl(first.lastCrawlId), true);
+  assert.equal((await watches.checkWatch(w.id, { crawlOptions: offline })).found, 0);
+});
+
+test('deleting a watch during its check stops the crawl and sends nothing', async (t) => {
+  const { watches, send } = load(t);
+  const received = await fakeJd(t, send);
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  const { offline, calls } = site({ [THREAD]: async () => { await gate; return post(1, '<a href="https://gofile.io/d/A">a</a>'); } });
+  const w = watches.createWatch({ url: THREAD, lastN: 1, target: 'jdownloader' });
+  const check = watches.checkWatch(w.id, { crawlOptions: offline });
+  await waitFor(() => calls.length);
+  watches.deleteWatch(w.id);
+  open();
+  assert.equal(await check, null);
+  assert.equal(received.length, 0);
+});
+
+test('crawls of one site take turns, and a waiting one can be cancelled', async (t) => {
+  const { crawls } = load(t);
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  const { offline, calls } = site({ [THREAD]: async () => { await gate; return '<p>x</p>'; } });
+  const first = crawls.startCrawl({ url: THREAD, mode: 'single', ...offline });
+  await waitFor(() => calls.length === 1);
+  const second = crawls.startCrawl({ url: THREAD, mode: 'single', ...offline });
+  const third = crawls.startCrawl({ url: THREAD, mode: 'single', ...offline });
+  await waitFor(() => crawls.getCrawl(third.id).progress?.waiting);
+  crawls.cancelCrawl(second.id);
+  await assert.rejects(second.promise);
+  assert.equal(crawls.getCrawl(second.id).status, 'cancelled');
+  assert.equal(calls.length, 1, 'the third is still behind the first');
+  open();
+  await Promise.all([first.promise, third.promise]);
+  assert.equal(calls.length, 2);
+});
+
+test('after a bot check the site\'s other watches wait instead of asking again', async (t) => {
+  const { watches } = load(t);
+  const { offline, calls } = site({ [THREAD]: '<title>DDoS-Guard</title>', [`${THREAD}b`]: '<title>DDoS-Guard</title>' });
+  for (let i = 0; i < 3; i++) watches.createWatch({ url: THREAD });
+  const check = (id) => watches.checkWatch(id, { crawlOptions: offline });
+  await watches.checkDueWatches({ check });
+  await watches.checkDueWatches({ check });
+  assert.equal(calls.length, 1);
+});
+
+test('changing a watch\'s thread forgets what was known about the old one', async (t) => {
+  const { watches } = load(t);
+  const { offline } = site({ [THREAD]: `<title>Old</title>${post(1, 'x')}` });
+  const w = watches.createWatch({ url: THREAD, lastN: 1 });
+  await watches.checkWatch(w.id, { crawlOptions: offline });
+  const moved = watches.updateWatch(w.id, { url: 'https://forum.example.com/threads/u.2/' });
+  assert.equal(moved.title, '');
+  assert.equal(moved.lastMaxPage, 0);
+  assert.equal(moved.lastCheckedAt, null);
+});

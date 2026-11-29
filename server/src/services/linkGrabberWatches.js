@@ -13,7 +13,16 @@ const WATCH_TARGETS = ['none', ...TARGETS];
 const TARGET_NAMES = { queue: 'the download queue', jdownloader: 'JDownloader', aria2: 'aria2' };
 const LIMITS = { lastN: [1, 10], intervalMins: [15, 7 * 24 * 60] };
 
+// After a bot check stops one watch, the site's other watches wait this long before it is asked
+// again, doubling while it keeps refusing.
+const CHALLENGE_WAIT_MS = 60 * 60 * 1000;
+const CHALLENGE_WAIT_MAX_MS = 6 * 60 * 60 * 1000;
+
 const checking = new Set();
+// watch id -> id of the crawl its check is running, so deleting the watch can stop it.
+const activeCrawls = new Map();
+// host -> { waitMs, until }
+const challenged = new Map();
 let io = null;
 let ticking = false;
 
@@ -104,6 +113,12 @@ function createWatch(input) {
 function updateWatch(id, input) {
   if (!getRow(id)) return null;
   const cols = toColumns(input || {}, { partial: true });
+  // Another thread: nothing known about the old one applies.
+  if (cols.url && cols.url !== getRow(id).url) {
+    Object.assign(cols, { last_max_page: 0, last_crawl_id: null, last_checked_at: null, last_new_count: null, last_error: null });
+    if (input.title === undefined) cols.title = '';
+    db.prepare('DELETE FROM linkgrabber_watch_seen WHERE watch_id = ?').run(id);
+  }
   const names = Object.keys(cols);
   if (names.length) {
     db.prepare(`UPDATE linkgrabber_watches SET ${names.map((n) => `${n} = ?`).join(', ')} WHERE id = ?`)
@@ -114,7 +129,43 @@ function updateWatch(id, input) {
 }
 
 function deleteWatch(id) {
+  if (activeCrawls.has(id)) crawls.cancelCrawl(activeCrawls.get(id));
+  db.prepare('DELETE FROM linkgrabber_watch_seen WHERE watch_id = ?').run(id);
   return db.prepare('DELETE FROM linkgrabber_watches WHERE id = ?').run(id).changes > 0;
+}
+
+// A chosen link type ("bunkr", "pixeldrain.com") is a whole site name or domain, never part of
+// one: "dropbox" must not let x.com through, nor "mega" omega.example.
+function matchesType(host, type) {
+  const site = linkGrabber.siteName(host);
+  return host === type || host.endsWith(`.${type}`) || site === type || site === linkGrabber.siteName(type);
+}
+
+function wantedLink(watch, types, link) {
+  if (!link.isNew) return false;
+  // Naming link types is more specific than "file hosts only", so it decides alone.
+  if (types.length) return types.some((t) => matchesType(String(link.host || '').toLowerCase(), t));
+  return !watch.hosters_only || link.hoster;
+}
+
+// The links this report-only watch hasn't reported yet; they count as reported from now on.
+function takeUnreported(watch, found, all) {
+  const isSeen = db.prepare('SELECT 1 FROM linkgrabber_watch_seen WHERE watch_id = ? AND canonical = ?');
+  const add = db.prepare('INSERT OR IGNORE INTO linkgrabber_watch_seen (watch_id, canonical) VALUES (?, ?)');
+  return db.transaction(() => {
+    // Watches from before this table: start from what their last crawl listed.
+    if (!db.prepare('SELECT 1 FROM linkgrabber_watch_seen WHERE watch_id = ? LIMIT 1').get(watch.id)) {
+      for (const l of crawls.getStoredResult(watch.last_crawl_id)?.links || []) add.run(watch.id, linkGrabber.canonicalUrl(l.url));
+    }
+    const fresh = found.filter((l) => !isSeen.get(watch.id, linkGrabber.canonicalUrl(l.url)));
+    for (const l of all) add.run(watch.id, linkGrabber.canonicalUrl(l.url));
+    return fresh;
+  })();
+}
+
+function noteChallenge(host) {
+  const waitMs = Math.min((challenged.get(host)?.waitMs || CHALLENGE_WAIT_MS / 2) * 2, CHALLENGE_WAIT_MAX_MS);
+  challenged.set(host, { waitMs, until: Date.now() + waitMs });
 }
 
 // One check: crawl, pick the links to act on, send them, record the outcome, notify.
@@ -129,6 +180,9 @@ async function checkWatch(id, { crawlOptions = {} } = {}) {
   let found = [];
   let error = null;
   let result = null;
+  // Whether everything read was dealt with; if not, the same pages are read again next time.
+  let handled = true;
+  const host = linkGrabber.hostOf(watch.url);
   try {
     const isThread = linkGrabber.parseThreadUrl(watch.url).isThread;
     const started = crawls.startCrawl({
@@ -136,59 +190,66 @@ async function checkWatch(id, { crawlOptions = {} } = {}) {
       mode: isThread ? 'last' : 'follow',
       lastN: watch.last_n,
       sincePage: watch.last_max_page || 0,
-      maxPages: Math.max(watch.last_n, 25),
+      maxPages: watch.last_n,
       useSavedCookies: true,
       ...crawlOptions,
     }, { watchId: id });
     crawlId = started.id;
+    activeCrawls.set(id, crawlId);
     result = await started.promise;
+    if (result.challengeHost) noteChallenge(host);
+    else if (!result.cancelled) challenged.delete(host);
+    // Deleted while the crawl ran: nothing more is wanted from it.
+    if (!getRow(id)) return null;
 
     const watchTypes = (watch.link_types || '')
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
 
-    found = result.links.filter((l) => {
-      if (!l.isNew) return false;
-      if (watch.hosters_only && !l.hoster) return false;
-      if (watchTypes.length > 0) {
-        const h = (l.host || '').toLowerCase();
-        const s = (linkGrabber.siteName ? linkGrabber.siteName(l.host) : h).toLowerCase();
-        const matches = watchTypes.some((t) => h.includes(t) || s.includes(t) || t.includes(s) || t.includes(h));
-        if (!matches) return false;
-      }
-      return true;
-    });
+    found = result.links.filter((l) => wantedLink(watch, watchTypes, l));
 
     if (watch.target === 'none') {
-      // Nothing is sent, so nothing reaches the history: compare with the previous check instead.
-      const previous = crawls.getStoredResult(watch.last_crawl_id);
-      const before = new Set((previous?.links || []).map((l) => linkGrabber.canonicalUrl(l.url)));
-      found = found.filter((l) => !before.has(linkGrabber.canonicalUrl(l.url)));
+      // Nothing is sent, so nothing reaches the history: the watch remembers what it reported.
+      found = takeUnreported(watch, found, result.links);
     } else if (found.length) {
+      const wanted = found;
+      // Only what a downloader accepted may be reported as sent.
+      found = [];
+      handled = false;
       const sent = await sendLinks({
         target: watch.target,
-        urls: found.map((l) => l.url),
+        urls: wanted.map((l) => l.url),
         crawl: result,
         packagePerPage: !!watch.package_per_page,
         autostart: watch.autostart !== undefined ? !!watch.autostart : true,
       });
+      const accepted = new Set(sent.seen);
+      found = wanted.filter((l) => accepted.has(l.url));
+      handled = sent.failed.length === 0;
       if (sent.failed.length) error = `${sent.failed.length} link${sent.failed.length === 1 ? '' : 's'} failed to send: ${sent.failed[0]}`;
     }
     if (result.error) error = error || `Stopped early: ${result.error}`;
+    if (result.warning) error = error || result.warning;
   } catch (err) {
+    if (err.challengeHost) noteChallenge(host);
+    if (!getRow(id)) return null;
     error = err.message;
   } finally {
     checking.delete(id);
+    activeCrawls.delete(id);
   }
 
   const title = watch.title || result?.threadTitle || '';
-  const newMaxPage = Math.max(watch.last_max_page || 0, result?.maxPage || 0);
+  // Only pages actually read (and dealt with) count, so one the crawl didn't get to isn't skipped.
+  let newMaxPage = watch.last_max_page || 0;
+  if (result && handled) newMaxPage = result.hasMorePages ? Math.max(newMaxPage, result.readThrough || 0) : result.maxPage;
   db.prepare(`
     UPDATE linkgrabber_watches
-    SET last_checked_at = ?, last_crawl_id = COALESCE(?, last_crawl_id), last_new_count = ?, last_error = ?, title = ?, last_max_page = ?
-    WHERE id = ?
-  `).run(new Date().toISOString(), result ? crawlId : null, found.length, error, title, newMaxPage, id);
+    SET last_checked_at = ?, last_crawl_id = COALESCE(?, last_crawl_id), last_new_count = ?, last_error = ?,
+        title = CASE WHEN title = '' THEN ? ELSE title END, last_max_page = ?
+    WHERE id = ? AND url = ?
+  `).run(new Date().toISOString(), result ? crawlId : null, found.length, error, title, newMaxPage, id, watch.url);
 
   const named = { ...watch, title };
   if (found.length) notify.threadWatchNewLinks(named, found, TARGET_NAMES[watch.target] || null);
@@ -211,6 +272,11 @@ async function checkDueWatches({ now = Date.now(), check = checkWatch } = {}) {
   try {
     const due = db.prepare('SELECT * FROM linkgrabber_watches WHERE enabled = 1').all().filter((w) => isDue(w, now));
     for (const watch of due) {
+      // Earlier checks take a while: it may have been removed, paused or checked by hand since.
+      const row = getRow(watch.id);
+      if (!row || !row.enabled || checking.has(watch.id) || !isDue(row, now)) continue;
+      const wait = challenged.get(linkGrabber.hostOf(row.url));
+      if (wait && Date.now() < wait.until) continue;
       try {
         await check(watch.id);
       } catch (err) {

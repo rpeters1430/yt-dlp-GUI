@@ -6,9 +6,9 @@ const DEFAULT_SOLVER_TIMEOUT_MS = 120000;
 const SOLVER_RESPONSE_GRACE_MS = 30000;
 
 async function solveWithFlareSolverr(solverUrl, targetUrl, cookies, { signal, timeoutMs = DEFAULT_SOLVER_TIMEOUT_MS } = {}) {
-  const base = String(solverUrl || '').trim().replace(/\/+$/, '');
+  const base = String(solverUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
   if (!base) throw new Error('Solver URL is empty');
-  const endpoint = base.endsWith('/v1') ? base : `${base}/v1`;
+  const endpoint = `${base}/v1`;
   let targetHost = '';
   try { targetHost = new URL(targetUrl).hostname.replace(/^www\./, ''); } catch { /* ignore */ }
   const payload = {
@@ -33,8 +33,10 @@ async function solveWithFlareSolverr(solverUrl, targetUrl, cookies, { signal, ti
     body: JSON.stringify(payload),
     signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
   });
-  if (!res.ok) throw new Error(`Solver error: HTTP ${res.status}`);
-  const data = await res.json();
+  // A failed solve is an HTTP 500 whose JSON says what went wrong.
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.message || `Solver error: HTTP ${res.status}`);
+  if (!data) throw new Error('Solver answered with something other than JSON');
   if (data.status !== 'ok' || !data.solution?.response) {
     throw new Error(data.message || 'Solver challenge solving failed');
   }
@@ -54,14 +56,19 @@ async function solveWithFlareSolverr(solverUrl, targetUrl, cookies, { signal, ti
 // `proxy` ({ url, caFile }) routes the request through the Solverr MITM proxy, trusting its CA.
 function fetchWithCurlCffi(targetUrl, { headers = {}, cookies = [], signal, timeout = 25, proxy = null } = {}) {
   return new Promise((resolve, reject) => {
-    const py = spawn('python', [PY_SCRIPT], { windowsHide: true });
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    // The container only has python3; PYTHON_BIN is the same override audio tagging uses.
+    const python = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
+    const py = spawn(python, [PY_SCRIPT], { windowsHide: true });
     let stdout = '';
     let stderr = '';
     const onAbort = () => {
       py.kill();
       reject(signal.reason);
     };
-    if (signal?.aborted) return reject(signal.reason);
     signal?.addEventListener('abort', onAbort, { once: true });
 
     py.stdout.on('data', (d) => { stdout += d; });
@@ -85,6 +92,8 @@ function fetchWithCurlCffi(targetUrl, { headers = {}, cookies = [], signal, time
       }
     });
 
+    // Without a listener a write to a process that failed to start would take the server down.
+    py.stdin.on('error', () => {});
     py.stdin.write(JSON.stringify({
       url: targetUrl,
       headers,
@@ -97,7 +106,7 @@ function fetchWithCurlCffi(targetUrl, { headers = {}, cookies = [], signal, time
 }
 
 async function testSolverConnection(rawUrl) {
-  const base = String(rawUrl || '').trim().replace(/\/+$/, '');
+  const base = String(rawUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
   if (!base) return { ok: false, message: 'No URL provided' };
   try {
     const healthUrl = `${base}/health`;
@@ -108,7 +117,7 @@ async function testSolverConnection(rawUrl) {
     }
   } catch { /* try /v1 */ }
   try {
-    const endpoint = base.endsWith('/v1') ? base : `${base}/v1`;
+    const endpoint = `${base}/v1`;
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

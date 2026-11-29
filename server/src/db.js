@@ -135,6 +135,13 @@ CREATE TABLE IF NOT EXISTS linkgrabber_crawls (
 );
 CREATE INDEX IF NOT EXISTS idx_linkgrabber_crawls_created ON linkgrabber_crawls(created_at);
 
+-- Links a report-only thread watch has already reported (canonical URLs).
+CREATE TABLE IF NOT EXISTS linkgrabber_watch_seen (
+  watch_id INTEGER NOT NULL,
+  canonical TEXT NOT NULL,
+  PRIMARY KEY (watch_id, canonical)
+) WITHOUT ROWID;
+
 -- Forum threads re-crawled on a schedule. target: none (just report) | queue | jdownloader | aria2.
 CREATE TABLE IF NOT EXISTS linkgrabber_watches (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -161,9 +168,11 @@ CREATE TABLE IF NOT EXISTS linkgrabber_watches (
 db.prepare('UPDATE OR IGNORE lidarr_tasks SET hash = lower(hash) WHERE hash <> lower(hash)').run();
 db.prepare('DELETE FROM lidarr_tasks WHERE hash <> lower(hash)').run();
 
-// Migrate crawler/crawled_history.db if it exists
+// Migrate crawler/crawled_history.db if it exists. Only once: importing again at every start
+// would bring back a history the user has cleared.
 function migrateCrawlerHistory() {
   try {
+    if (db.prepare("SELECT 1 FROM settings WHERE key = 'linkgrabber_history_imported'").get()) return;
     const crawlerDbPath = path.join(__dirname, '..', '..', 'crawler', 'crawled_history.db');
     if (fs.existsSync(crawlerDbPath)) {
       const crawlerDb = new Database(crawlerDbPath, { readonly: true });
@@ -180,6 +189,7 @@ function migrateCrawlerHistory() {
         })();
       }
       crawlerDb.close();
+      db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('linkgrabber_history_imported', '1')").run();
     }
   } catch {
     // Non-fatal if crawler DB format differs

@@ -831,3 +831,78 @@ test('a DDoS-Guard check page is reported as one', async () => {
     /DDoS-Guard check on forum\.example\.com/,
   );
 });
+
+// --- regressions ---------------------------------------------------------------------------
+
+const asPost = (body) => `<article class="message--post" data-author="a" data-content="post-1">${body}</article>`;
+const urlsIn = (body) => extractLinks(asPost(body), 'https://forum.example/threads/t.1/').map((l) => l.url);
+
+test('a MEGA link keeps its key through extraction, sending and history', () => {
+  const { canonicalUrl } = require('./linkGrabber');
+  const link = 'https://mega.nz/file/AbCdEfGh#the-key';
+  assert.deepEqual(urlsIn(`<a href="${link}">x</a>`), [link]);
+  assert.deepEqual(cleanUrls([link, 'https://a.example/x#frag']), [link, 'https://a.example/x']);
+  assert.notEqual(canonicalUrl('https://mega.nz/#!AAAAAAAA!k'), canonicalUrl('https://mega.nz/#!BBBBBBBB!k'));
+});
+
+test('shortened URLs shown as link text are not listed as links of their own', () => {
+  assert.deepEqual(urlsIn('<a href="https://gofile.io/d/abcdefgh">https://gofile.io/d/abc...</a>'), ['https://gofile.io/d/abcdefgh']);
+  assert.deepEqual(urlsIn('https://gofile.io/d/ab<wbr>cd'), ['https://gofile.io/d/abcd']);
+});
+
+test('unpadded Base64 is decoded in full', () => {
+  for (const url of ['https://gofile.io/d/abcde', 'https://gofile.io/d/abcdef', 'https://gofile.io/d/abcdefg']) {
+    assert.deepEqual(extractBase64Links(Buffer.from(url).toString('base64').replace(/=+$/, '')), [url]);
+  }
+});
+
+test('an impossible character reference does not end the crawl', () => {
+  assert.doesNotThrow(() => urlsIn('<a href="https://a.example/?x=&amp;#99999999;">x</a>'));
+});
+
+test('"is" only labels a password as a whole word', () => {
+  assert.deepEqual(extractPasswords('a pass island trip'), []);
+  assert.deepEqual(extractPasswords('password is hunter2'), ['hunter2']);
+});
+
+test('cookie headers with many cookies, storage-state JSON and -1 expiries are understood', () => {
+  assert.deepEqual(parseCookiesContent('Cookie: a=1; b=2; c=3; d=4; e=5; f=6').map((c) => c.name), ['a', 'b', 'c', 'd', 'e', 'f']);
+  const [cookie] = parseCookiesContent('{"cookies":[{"name":"xf_user","value":"1","domain":".f.example","expires":-1}]}');
+  assert.equal(cookieHeaderFor([cookie], 'https://f.example/'), 'xf_user=1');
+});
+
+test('threads under a path, permalinks and renamed threads are recognised', () => {
+  assert.deepEqual(parseThreadUrl('https://f.example/community/threads/t.1/page-3'),
+    { isThread: true, baseUrl: 'https://f.example/community/threads/t.1/', page: 3 });
+  assert.equal(parseThreadUrl('https://f.example/threads/t.1/latest').baseUrl, 'https://f.example/threads/t.1/');
+  const nav = '<ul class="pageNav-main"><li class="pageNav-page "><a href="/threads/new.1/page-27">27</a></li></ul>';
+  assert.equal(detectMaxPage(nav, 1, 'https://f.example/threads/old.1/'), 27);
+});
+
+const htmlPage = (body, status = 200, headers = {}) => new Response(body, { status, headers: { 'content-type': 'text/html', ...headers } });
+const offline = { assertUrl: async () => {}, delayMs: 0, ignoreHistory: true };
+
+test('after a move to a new domain, that domain is the site being crawled', async () => {
+  const fetchImpl = async (u) => (u.startsWith('https://old.example')
+    ? htmlPage('', 301, { location: 'https://new.example/threads/t.1/' })
+    : htmlPage(asPost('<a href="https://new.example/members/1">m</a><a href="https://gofile.io/d/1">g</a>')));
+  const r = await crawl({ ...offline, url: 'https://old.example/threads/t.1/', mode: 'all', fetchImpl });
+  assert.deepEqual(r.links.map((l) => l.url), ['https://gofile.io/d/1']);
+  assert.equal(r.threadUrl, 'https://new.example/threads/t.1/');
+});
+
+test('a challenge served with status 200 and a login page are errors, not empty threads', async () => {
+  const run = (body) => crawl({ ...offline, url: 'https://f.example/threads/t.1/', mode: 'single', fetchImpl: async () => htmlPage(body) });
+  await assert.rejects(run('<title>DDoS-Guard</title>'), (err) => /DDoS-Guard check/.test(err.message) && err.challengeHost === 'f.example');
+  await assert.rejects(run('<html id="XF" data-template="login">'), /asked for a login/);
+});
+
+test('a login the forum ignored is reported as a warning', async () => {
+  const fetchImpl = async () => htmlPage('<html id="XF" data-logged-in="false">');
+  const opts = { ...offline, url: 'https://f.example/threads/t.1/', mode: 'single', fetchImpl };
+  assert.match((await crawl({ ...opts, cookiesText: 'xf_user=1' })).warning, /didn't accept the saved login/);
+  assert.equal((await crawl(opts)).warning, '');
+  // A forum with its own cookie prefix.
+  assert.match((await crawl({ ...opts, cookiesText: 'abc_user=1; abc_session=2' })).warning, /abc_user/);
+  assert.equal((await crawl({ ...opts, cookiesText: 'tracking_user=1' })).warning, '');
+});
