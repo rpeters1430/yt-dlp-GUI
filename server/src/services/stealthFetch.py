@@ -19,9 +19,10 @@ def main():
         cookies = {}
         for c in cookies_list:
             if isinstance(c, dict) and c.get("name"):
-                # Filter out stale __ddg9_ IP cookies if they belong to a different IP
                 cookies[c["name"]] = c.get("value", "")
 
+        # The same cookies are passed separately; sending both would list each one twice.
+        headers = {k: v for k, v in headers.items() if k.lower() != "cookie"}
         timeout = int(data.get("timeout", 25))
         impersonate = data.get("impersonate", "chrome124")
         kwargs = {}
@@ -31,7 +32,9 @@ def main():
             kwargs["proxy"] = proxy
             if data.get("ca_file"):
                 kwargs["verify"] = data["ca_file"]
-        resp = requests.get(url, headers=headers, cookies=cookies, impersonate=impersonate, timeout=timeout, **kwargs)
+        # The caller vets every redirect hop (SSRF guard, per-host cookies), so none is followed here.
+        resp = requests.get(url, headers=headers, cookies=cookies, impersonate=impersonate, timeout=timeout,
+                            allow_redirects=False, **kwargs)
         set_cookies = []
         for k, v in resp.cookies.items():
             set_cookies.append({"name": k, "value": v})

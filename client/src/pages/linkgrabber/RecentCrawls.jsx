@@ -19,7 +19,8 @@ export default function RecentCrawls({ crawls, activeId, onOpen, onCancel, onDel
               <span className="lg-card-title">{c.threadTitle || c.url}</span>
               <span className="muted small">
                 {STATUS_LABELS[c.status] || c.status}
-                {c.status === 'running' && c.progress ? ` page ${c.progress.pagesDone}/${c.progress.pagesPlanned} · ${c.progress.links} links` : ''}
+                {c.status === 'running' && c.progress?.waiting ? ' waiting its turn' : ''}
+                {c.status === 'running' && c.progress && !c.progress.waiting ? ` page ${c.progress.pagesDone}/${c.progress.pagesPlanned} · ${c.progress.links} links` : ''}
                 {c.status !== 'running' && c.status !== 'failed' ? ` · ${c.linkCount} link${c.linkCount === 1 ? '' : 's'}, ${c.newCount} new at the time` : ''}
                 {c.watchId ? ' · thread watch' : ''}
                 {' · '}{relativeTime(c.createdAt)}

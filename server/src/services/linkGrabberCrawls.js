@@ -12,6 +12,31 @@ const KEEP_CRAWLS = 50;
 const STORED_OPTIONS = ['url', 'mode', 'maxPages', 'startPage', 'endPage', 'lastN', 'skipQuotes', 'skipBots', 'decodeBase64', 'ignoreHistory', 'useSavedCookies'];
 
 const running = new Map();
+// host -> promise of the last crawl queued for it. One site is crawled by one crawl at a time, so
+// checking several watches at once neither hammers the forum nor piles up challenge solves.
+const hostQueue = new Map();
+
+async function inTurn(host, signal, run, onWait) {
+  const before = hostQueue.get(host);
+  let release;
+  const mine = new Promise((resolve) => { release = resolve; });
+  const tail = (before || Promise.resolve()).then(() => mine);
+  hostQueue.set(host, tail);
+  tail.then(() => { if (hostQueue.get(host) === tail) hostQueue.delete(host); });
+  try {
+    if (before) {
+      onWait();
+      await new Promise((resolve, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        before.then(resolve);
+      });
+    }
+    return await run();
+  } finally {
+    release();
+  }
+}
 let io = null;
 
 function nowIso() {
@@ -60,6 +85,17 @@ function emitSummary(id) {
 }
 
 function prune() {
+  // A watch adds a crawl at every check; only its latest is worth keeping, so they don't push
+  // the crawls someone ran by hand off the list.
+  db.prepare(`
+    DELETE FROM linkgrabber_crawls
+    WHERE status <> 'running' AND watch_id IS NOT NULL
+      AND id NOT IN (SELECT last_crawl_id FROM linkgrabber_watches WHERE last_crawl_id IS NOT NULL)
+      AND EXISTS (
+        SELECT 1 FROM linkgrabber_crawls newer
+        WHERE newer.watch_id = linkgrabber_crawls.watch_id AND newer.created_at > linkgrabber_crawls.created_at
+      )
+  `).run();
   db.prepare(`
     DELETE FROM linkgrabber_crawls
     WHERE status <> 'running'
@@ -108,7 +144,7 @@ function startCrawl(options, { watchId = null } = {}) {
     ? options.userAgent.trim()
     : getSetting('userAgent');
 
-  const promise = linkGrabber.crawl({
+  const promise = inTurn(linkGrabber.hostOf(String(options.url || '')), controller.signal, () => linkGrabber.crawl({
     ...options,
     userAgent,
     solverUrl,
@@ -118,6 +154,10 @@ function startCrawl(options, { watchId = null } = {}) {
         .run(JSON.stringify(progress), progress.title || null, id);
       emit('linkgrabber:progress', { id, ...progress });
     },
+  }), () => {
+    const progress = { waiting: true, page: 0, pagesDone: 0, pagesPlanned: 1, links: 0, title: '' };
+    db.prepare('UPDATE linkgrabber_crawls SET progress_json = ? WHERE id = ?').run(JSON.stringify(progress), id);
+    emit('linkgrabber:progress', { id, ...progress });
   }).then(
     (result) => {
       finish(id, result.cancelled ? 'cancelled' : 'done', { result });

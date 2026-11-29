@@ -51,6 +51,7 @@ export default function LinkGrabber() {
   const running = crawls.find((c) => c.id === activeId && c.status === 'running') || null;
 
   const openCrawl = useCallback(async (id, { scroll = true } = {}) => {
+    setError('');
     try {
       const crawl = await api.getCrawl(id);
       setActiveId(id);
@@ -137,14 +138,28 @@ export default function LinkGrabber() {
     if (/\/threads\/[^/]+/.test(url)) setMode((m) => (m === 'follow' ? 'all' : m));
   }, [url]);
 
-  async function handleCrawl(e) {
+  function handleCrawl(e) {
     e.preventDefault();
-    if (!url.trim()) return;
+    if (url.trim()) startCrawl();
+  }
+
+  // Goes on through a thread from where a finished crawl of it stopped.
+  function continueCrawl(page) {
+    const last = page + 24;
+    setUrl(active.result.threadUrl);
+    setMode('range');
+    setStartPage(page);
+    setEndPage(last);
+    startCrawl({ url: active.result.threadUrl, mode: 'range', startPage: page, endPage: last });
+  }
+
+  async function startCrawl(overrides = {}) {
+    const crawlUrl = overrides.url || url.trim();
     setError('');
     setActive(null);
     try {
       const { id } = await api.crawlLinks({
-        url: url.trim(),
+        url: crawlUrl,
         mode,
         maxPages,
         startPage,
@@ -156,9 +171,10 @@ export default function LinkGrabber() {
         ignoreHistory,
         useSavedCookies,
         cookies: cookiesText || undefined,
+        ...overrides,
       });
       setActiveId(id);
-      setCrawls((prev) => upsert(prev, { id, url: url.trim(), status: 'running', progress: null, threadTitle: '', createdAt: new Date().toISOString() }));
+      setCrawls((prev) => upsert(prev, { id, url: crawlUrl, status: 'running', progress: null, threadTitle: '', createdAt: new Date().toISOString() }));
       // A crawl that fails at once can finish before this tab knew its id, missing the event.
       const now = await api.getCrawl(id);
       if (now.status !== 'running') {
@@ -343,7 +359,7 @@ export default function LinkGrabber() {
             <div className="lg-progress" aria-live="polite">
               <div className="lg-progress-line muted small">
                 <span>
-                  {progress
+                  {progress?.waiting ? 'Waiting for another crawl of this site to finish…' : progress
                     ? `Page ${progress.pagesDone} of ${progress.pagesPlanned}${progress.title ? ` · ${progress.title}` : ''} · ${progress.links} link${progress.links === 1 ? '' : 's'} so far`
                     : 'Fetching the first page…'}
                 </span>
@@ -360,7 +376,7 @@ export default function LinkGrabber() {
 
       <div ref={resultsRef}>
         {active?.result && (
-          <LinkResults key={active.id} crawl={active} onLinksChange={onLinksChange} onWatch={onWatch} />
+          <LinkResults key={active.id} crawl={active} onLinksChange={onLinksChange} onWatch={onWatch} onContinue={continueCrawl} continueDisabled={Boolean(running)} />
         )}
       </div>
 

@@ -32,6 +32,8 @@ from rich.table import Table
 console = Console(stderr=True)
 
 POLL_SECONDS = 1.0
+# A crawl runs on in the app, so a few missed polls (a busy server, a Wi-Fi drop) aren't the end.
+MAX_POLL_FAILURES = 10
 TARGETS = ("queue", "jdownloader", "aria2")
 
 
@@ -68,16 +70,30 @@ class App:
         crawl_id = self.request("POST", "/linkgrabber/crawl", json=options)["id"]
         try:
             with console.status("[bold yellow]Fetching the first page...[/bold yellow]") as status:
+                failures = 0
                 while True:
-                    crawl = self.request("GET", f"/linkgrabber/crawls/{crawl_id}")
+                    try:
+                        crawl = self.request("GET", f"/linkgrabber/crawls/{crawl_id}")
+                        failures = 0
+                    except AppError:
+                        failures += 1
+                        if failures >= MAX_POLL_FAILURES:
+                            raise
+                        time.sleep(POLL_SECONDS)
+                        continue
                     if crawl["status"] != "running":
                         return crawl
                     p = crawl.get("progress")
-                    if p:
+                    if p and p.get("waiting"):
+                        status.update("[bold yellow]Waiting for another crawl of this site to finish...[/bold yellow]")
+                    elif p:
                         status.update(f"[bold yellow]Page {p['pagesDone']} of {p['pagesPlanned']}, {p['links']} links so far...[/bold yellow]")
                     time.sleep(POLL_SECONDS)
         except KeyboardInterrupt:
-            self.request("POST", f"/linkgrabber/crawls/{crawl_id}/cancel", json={})
+            try:
+                self.request("POST", f"/linkgrabber/crawls/{crawl_id}/cancel", json={})
+            except AppError as e:
+                console.print(f"[red]Could not cancel it in the app: {e}[/red]")
             console.print("[yellow]Cancelled.[/yellow]")
             raise
 
@@ -141,6 +157,8 @@ def print_summary(result: Dict[str, Any], links: List[Dict[str, Any]]) -> None:
     console.print(table)
     if result.get("error"):
         console.print(f"[bold red]Stopped early: {result['error']}. Keeping the pages fetched so far.[/bold red]")
+    if result.get("warning"):
+        console.print(f"[bold yellow]{result['warning']}[/bold yellow]")
     if result.get("hasMorePages"):
         console.print("[yellow]There are more pages than this crawl read (at most 25 per crawl).[/yellow]")
 
@@ -203,14 +221,17 @@ def safe_filename(title: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_\-]", "_", title)[:50] or "thread"
 
 
-def read_cookies(value: Optional[str]) -> str:
+def read_cookies(value: Optional[str], app_has_cookies: bool) -> str:
     """--cookies takes a cookies.txt / cookies.json file, or a raw 'name=value; ...' string.
-    If omitted, checks common crawler and config locations for a cookies.txt file."""
+    If omitted, the app's saved crawler cookies are used; only when it has none are common
+    crawler and config locations checked for a cookies.txt file, which may be long out of date."""
     if value:
         if os.path.isfile(value):
-            with open(value, "r", encoding="utf-8") as f:
+            with open(value, "r", encoding="utf-8-sig") as f:
                 return f.read()
         return value
+    if app_has_cookies:
+        return ""
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = [
         os.path.join(here, "cookies.txt"),
@@ -220,7 +241,7 @@ def read_cookies(value: Optional[str]) -> str:
     for c in candidates:
         if os.path.isfile(c) and os.path.getsize(c) > 0:
             try:
-                with open(c, "r", encoding="utf-8") as f:
+                with open(c, "r", encoding="utf-8-sig") as f:
                     content = f.read()
                 if content.strip():
                     console.print(f"[dim]Using local cookies from {os.path.relpath(c, here)}[/dim]")
@@ -314,7 +335,11 @@ def main() -> None:
         sys.exit(1)
 
     if args.history_stats:
-        stats = app.request("GET", "/linkgrabber/history/stats")
+        try:
+            stats = app.request("GET", "/linkgrabber/history/stats")
+        except AppError as e:
+            console.print(f"[bold red]{e}[/bold red]")
+            sys.exit(1)
         console.print(f"Links saved : [cyan]{stats['totalLinks']}[/cyan]\nThreads     : [cyan]{stats['totalThreads']}[/cyan]")
         return
 
@@ -323,15 +348,21 @@ def main() -> None:
         console.print("[red]No target provided.[/red]")
         sys.exit(2)
     if os.path.isfile(target) and not target.startswith("http"):
-        with open(target, "r", encoding="utf-8") as f:
+        # utf-8-sig: Notepad's byte order mark would otherwise become part of the first URL.
+        with open(target, "r", encoding="utf-8-sig") as f:
             urls = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
         console.print(f"[bold green]Watchlist:[/bold green] {target} ({len(urls)} threads)\n")
     else:
         urls = [target]
-    cookies_text = read_cookies(args.cookies)
+    try:
+        app_has_cookies = bool((app.request("GET", "/linkgrabber/cookies") or {}).get("configured"))
+    except AppError:
+        app_has_cookies = False
+    cookies_text = read_cookies(args.cookies, app_has_cookies)
 
     crawled: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
     failed: List[str] = []
+    interrupted = False
     try:
         for i, url in enumerate(urls, 1):
             if len(urls) > 1:
@@ -371,19 +402,26 @@ def main() -> None:
                         "packagePerPage": not args.single_package,
                     })
                     console.print(f"[bold green][OK] Sent {sent['sent']} links to {target_downloader}.[/bold green]")
+                    if sent.get("failed"):
+                        failed.append(f"{url} (sending)")
                     for failure in sent.get("failed", [])[:5]:
                         console.print(f"  [red][!][/red] {failure}")
                 except AppError as e:
                     console.print(f"[bold red]Failed to send links to {target_downloader}: {e}[/bold red]")
+                    failed.append(f"{url} (sending)")
             elif urls_new and not args.no_record:
                 # Listed links count as handed off, like copying them in the app does.
-                app.request("POST", "/linkgrabber/history", json={
-                    "urls": urls_new,
-                    "threadTitle": result.get("threadTitle") or "",
-                    "threadUrl": result.get("threadUrl") or crawl.get("url") or url,
-                })
+                try:
+                    app.request("POST", "/linkgrabber/history", json={
+                        "urls": urls_new,
+                        "threadTitle": result.get("threadTitle") or "",
+                        "threadUrl": result.get("threadUrl") or crawl.get("url") or url,
+                    })
+                except AppError as e:
+                    console.print(f"[yellow]Could not record these links in the history: {e}[/yellow]")
     except KeyboardInterrupt:
-        sys.exit(130)
+        # Threads already finished are recorded as seen, so their links still have to be printed.
+        interrupted = True
 
     text = format_links(crawled, by_page=args.by_page)
     total_new = sum(len(links) for _, links in crawled)
@@ -391,6 +429,9 @@ def main() -> None:
     if text:
         if sys.stdout.isatty():
             console.rule(f"[bold green]{total_new} new link{'s' if total_new != 1 else ''}[/bold green]")
+        # A redirected Windows console defaults to a code page that can't write every URL.
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
         print(text, flush=True)
     else:
         console.print("[yellow]No new links found.[/yellow]")
@@ -405,6 +446,8 @@ def main() -> None:
         else:
             console.print("[yellow]No clipboard tool found (clip, pbcopy, wl-copy, xclip or xsel).[/yellow]")
 
+    if interrupted:
+        sys.exit(130)
     if failed:
         console.print(f"[bold red]{len(failed)} thread(s) failed:[/bold red] " + ", ".join(failed))
         sys.exit(1)

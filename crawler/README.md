@@ -50,7 +50,7 @@ python crawler.py URL --copy             # also put them on the clipboard
 python crawler.py URL --by-page          # group by page, with passwords as '# ...' lines
 ```
 
-Ctrl+C cancels the crawl in the app too. If one thread in a list fails, the rest still run and the failures are listed at the end (exit code 1).
+Ctrl+C cancels the crawl in the app too; links from threads already finished are still printed. If one thread in a list fails, the rest still run and the failures are listed at the end (exit code 1).
 
 ### History
 
@@ -74,7 +74,7 @@ Every link listed is recorded in the app's history, so the next run (and the app
 | `--history-stats` | Show how many links and threads the history holds |
 | `--include-bots` | Include mirror bots like SussyBOT |
 | `--include-quotes` | Include links inside quoted replies |
-| `--cookies FILE` / `-c` | Cookies for this run instead of the app's saved crawler cookies (auto-detects local `cookies.txt`) |
+| `--cookies FILE` / `-c` | Cookies for this run instead of the app's saved crawler cookies (a local `cookies.txt` is only picked up when the app has none saved) |
 | `--solver-url URL` | Challenge Solver (Solverr/FlareSolverr) URL for bypassing Cloudflare & DDoS-Guard |
 | `--user-agent UA` | Custom User-Agent to send when crawling |
 | `--app-url URL`, `--user NAME`, `--password PASS` / `-P` | Where the app is and credentials to sign in |

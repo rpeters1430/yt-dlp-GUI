@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, RefreshCw, Trash2, AlertCircle } from 'lucide-react';
+import { Eye, Pencil, RefreshCw, Trash2, AlertCircle } from 'lucide-react';
 import { api } from '../../api.js';
 import { relativeTime } from '../../format.js';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -62,10 +62,30 @@ export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl }) {
     });
   }
 
-  async function handleAdd(e) {
+  // `form.id` is set while editing an existing watch.
+  function edit(w) {
+    setForm({
+      id: w.id, url: w.url, title: w.title, lastN: w.lastN, intervalMins: w.intervalMins, target: w.target, hostersOnly: w.hostersOnly,
+      linkTypes: w.linkTypes, autostart: w.autostart, packagePerPage: w.packagePerPage,
+    });
+    requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  }
+
+  async function handleSave(e) {
     e.preventDefault();
     setSaving(true);
     try {
+      if (form.id) {
+        const { id, ...changes } = form;
+        const before = watches.find((w) => w.id === id);
+        // A title taken from the old thread doesn't describe the new one.
+        if (before && changes.url !== before.url && changes.title === before.title) delete changes.title;
+        const updated = await api.updateThreadWatch(id, changes);
+        setWatches((prev) => prev.map((w) => (w.id === id ? updated : w)));
+        setForm(null);
+        showToast('Watch updated');
+        return;
+      }
       const created = await api.addThreadWatch(form);
       setWatches((prev) => [created, ...(prev || [])]);
       setForm(null);
@@ -117,11 +137,17 @@ export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl }) {
       </p>
 
       {form && (
-        <form className="lg-watch-form" onSubmit={handleAdd}>
+        <form className="lg-watch-form" onSubmit={handleSave}>
           <label className="field-label lg-watch-url">
             Thread URL
             <input className="mono" type="url" required value={form.url} onChange={update('url')} placeholder="https://forum.example/threads/name.123/" />
           </label>
+          {form.id && (
+            <label className="field-label lg-watch-full">
+              Title
+              <input type="text" maxLength={200} value={form.title} onChange={update('title')} placeholder="Taken from the thread when blank" />
+            </label>
+          )}
           <label className="field-label lg-watch-full">
             Link types to auto-send
             <input
@@ -161,6 +187,7 @@ export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl }) {
           <label className="field-label">
             How often
             <select value={form.intervalMins} onChange={update('intervalMins', Number)}>
+              {!INTERVALS.some(([m]) => m === form.intervalMins) && <option value={form.intervalMins}>{intervalLabel(form.intervalMins)}</option>}
               {INTERVALS.map(([mins, label]) => <option key={mins} value={mins}>{label}</option>)}
             </select>
           </label>
@@ -175,8 +202,8 @@ export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl }) {
             Auto-download in client
           </label>
           <label className="checkbox-label">
-            <input type="checkbox" checked={form.hostersOnly} onChange={update('hostersOnly')} />
-            File hosts only
+            <input type="checkbox" checked={form.hostersOnly} disabled={Boolean(form.linkTypes.trim())} onChange={update('hostersOnly')} />
+            File hosts only{form.linkTypes.trim() ? ' (link types decide instead)' : ''}
           </label>
           {form.target === 'jdownloader' && (
             <label className="checkbox-label">
@@ -185,7 +212,7 @@ export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl }) {
             </label>
           )}
           <span className="lg-card-actions">
-            <button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Watch'}</button>
+            <button type="submit" disabled={saving}>{saving ? 'Saving…' : form.id ? 'Save' : 'Watch'}</button>
             <button type="button" className="btn-ghost" onClick={() => setForm(null)}>Cancel</button>
           </span>
         </form>
@@ -228,6 +255,9 @@ export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl }) {
                 </select>
                 <button type="button" className="btn-ghost small" onClick={() => checkNow(w)} disabled={w.checking}>
                   <RefreshCw size={14} /> Check now
+                </button>
+                <button type="button" className="btn-ghost small" onClick={() => edit(w)} aria-label="Edit this watch">
+                  <Pencil size={14} />
                 </button>
                 <button type="button" className="btn-ghost small" onClick={() => remove(w)} aria-label="Stop watching">
                   <Trash2 size={14} />
