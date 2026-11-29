@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, Pencil, RefreshCw, Trash2, AlertCircle } from 'lucide-react';
+import { Eye, LogIn, Pencil, RefreshCw, Trash2, AlertCircle } from 'lucide-react';
 import { api } from '../../api.js';
 import { relativeTime } from '../../format.js';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -20,7 +20,7 @@ const intervalLabel = (mins) => INTERVALS.find(([m]) => m === mins)?.[1] || `Eve
 
 // Threads re-crawled on a schedule. `draft` ({ url, title }) opens the form pre-filled, from a
 // crawl's "Watch this thread"; `onOpenCrawl` shows a watch's latest crawl.
-export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl }) {
+export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl, onLogin }) {
   const showToast = useToast();
   const { subscribeLinkGrabber } = useDownloads();
   const [watches, setWatches] = useState(null);
@@ -246,6 +246,9 @@ export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl }) {
                   {w.lastError && <span className="small lg-error">{w.lastError}</span>}
                 </button>
               <span className="lg-card-actions">
+                {/Forum logins/.test(w.lastError || '') && (
+                  <button type="button" className="btn-secondary small" onClick={() => onLogin(w.url)}><LogIn size={14} /> Log in</button>
+                )}
                 <label className="checkbox-label small">
                   <input type="checkbox" checked={w.enabled} onChange={(e) => patch(w, { enabled: e.target.checked })} />
                   On

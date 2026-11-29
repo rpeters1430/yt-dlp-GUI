@@ -2,6 +2,7 @@ const express = require('express');
 const linkGrabber = require('../services/linkGrabber');
 const crawls = require('../services/linkGrabberCrawls');
 const watches = require('../services/linkGrabberWatches');
+const forumBrowser = require('../services/forumBrowser');
 const linkCheck = require('../services/linkCheck');
 const { getSetting, saveSetting, sendLinks } = require('../services/linkGrabberSend');
 const { requireAuth } = require('../auth');
@@ -126,6 +127,20 @@ router.delete('/cookies', (req, res) => {
     res.json(linkGrabber.deleteCrawlerCookies());
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// The forum browser itself is opened over the live socket (forum-browser:open).
+router.get('/browser', (req, res) => {
+  res.json(forumBrowser.status());
+});
+
+router.delete('/browser/:host', (req, res) => {
+  try {
+    if (!forumBrowser.forget(req.params.host)) return res.status(404).json({ error: 'No saved login for that forum' });
+    res.json(forumBrowser.status());
+  } catch (err) {
+    res.status(409).json({ error: err.message });
   }
 });
 

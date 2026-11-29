@@ -33,6 +33,25 @@ for tool in ('ffmpeg', 'ffprobe'):
     assert actual == expected or actual.startswith(expected + '-'), version
 print('Resolved tools verified:', json.dumps(manifest))
 PY
+# The forum browser starts, loads a page and exits, as root and as another user. Not under
+# emulation, where Chromium is too slow to tell anything.
+users="0 1000"
+[ "$platform" = linux/amd64 ] || users=""
+for user in $users; do
+  docker run --rm -i --platform "$platform" --entrypoint sh -e CONFIG_DIR=/tmp/forum-config "$image" -ec "exec gosu $user:$user node -" <<'JS'
+const forumBrowser = require('/app/server/src/services/forumBrowser');
+(async () => {
+  const browser = await forumBrowser.launch({ assertUrl: async () => {} });
+  await browser.page('Page.navigate', { url: 'data:text/html,<title>ok</title>' });
+  const { result } = await browser.page('Runtime.evaluate', { expression: '1 + 1' });
+  if (result.value !== 2) throw new Error('The page did not answer');
+  if (/Headless/.test(browser.userAgent)) throw new Error(browser.userAgent);
+  await browser.close();
+  console.log('Forum browser passed:', browser.userAgent);
+  process.exit(0);
+})().catch((error) => { console.error(error); process.exit(1); });
+JS
+done
 docker run -d --platform "$platform" --name "$name" \
   -e ADMIN_USER=ci -e ADMIN_PASSWORD=ci-smoke-password \
   --mount type=volume,destination=/config \

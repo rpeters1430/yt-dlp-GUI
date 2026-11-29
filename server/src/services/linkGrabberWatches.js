@@ -7,6 +7,7 @@ const db = require('../db');
 const notify = require('./notify');
 const linkGrabber = require('./linkGrabber');
 const crawls = require('./linkGrabberCrawls');
+const forumBrowser = require('./forumBrowser');
 const { TARGETS, sendLinks } = require('./linkGrabberSend');
 
 const WATCH_TARGETS = ['none', ...TARGETS];
@@ -288,7 +289,22 @@ async function checkDueWatches({ now = Date.now(), check = checkWatch } = {}) {
   }
 }
 
+// Someone signed in to a forum: its failing watches are checked now, not at their next turn.
+async function recheckHost(host, { check = checkWatch } = {}) {
+  const failing = db.prepare('SELECT * FROM linkgrabber_watches WHERE enabled = 1 AND last_error IS NOT NULL').all()
+    .filter((w) => linkGrabber.hostOf(w.url) === host);
+  for (const watch of failing) {
+    const row = getRow(watch.id);
+    if (!row || !row.enabled || checking.has(watch.id)) continue;
+    await check(watch.id);
+  }
+}
+
 function start() {
+  forumBrowser.events.on('renewed', (host) => challenged.delete(host));
+  forumBrowser.events.on('signedIn', (host) => {
+    recheckHost(host).catch((err) => console.error(`[linkgrabber] Check after login failed: ${err.message}`));
+  });
   cron.schedule('*/5 * * * *', () => {
     checkDueWatches().catch((err) => console.error(`[linkgrabber] Watch run failed: ${err.message}`));
   });
@@ -307,4 +323,5 @@ module.exports = {
   deleteWatch,
   checkWatch,
   checkDueWatches,
+  recheckHost,
 };

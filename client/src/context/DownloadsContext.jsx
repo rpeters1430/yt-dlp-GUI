@@ -132,7 +132,7 @@ export function DownloadsProvider({ children, isAuthenticated }) {
     socket.on('job:removed', ({ id } = {}) => {
       if (id) setJobs((prev) => prev.filter((j) => j.id !== id));
     });
-    for (const event of ['linkgrabber:progress', 'linkgrabber:crawl', 'linkgrabber:watch']) {
+    for (const event of ['linkgrabber:progress', 'linkgrabber:crawl', 'linkgrabber:watch', 'forum-browser:status']) {
       socket.on(event, (payload) => {
         for (const fn of linkGrabberListenersRef.current) {
           try {
@@ -188,6 +188,9 @@ export function DownloadsProvider({ children, isAuthenticated }) {
 
   const currentJob = downloadingJobs[0] || activeJobs[0] || null;
 
+  // For the forum browser's live view, which talks to the server over this connection.
+  const getSocket = useCallback(() => socketRef.current, []);
+
   const refreshJobs = useCallback(() => api.listDownloads().then((list) => setJobs((prev) => mergeList(prev, list))).catch(() => {}), []);
 
   const value = useMemo(() => ({
@@ -210,6 +213,7 @@ export function DownloadsProvider({ children, isAuthenticated }) {
     subscribeWatchUpdates,
     subscribeAnalyzeProgress,
     subscribeLinkGrabber,
+    getSocket,
     connected,
   }), [
     jobs,
@@ -223,6 +227,7 @@ export function DownloadsProvider({ children, isAuthenticated }) {
     subscribeWatchUpdates,
     subscribeAnalyzeProgress,
     subscribeLinkGrabber,
+    getSocket,
     connected,
   ]);
 

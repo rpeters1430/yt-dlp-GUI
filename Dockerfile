@@ -62,6 +62,12 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     && rm /tmp/requirements-docker.txt \
     && rm -rf /var/lib/apt/lists/*
 
+# The forum browser (Link grabber -> Forum logins): started only while a forum's cookies need
+# renewing, on a virtual screen. Xvfb can't create its socket directory itself when the
+# container runs as another user. Build with --build-arg FORUM_BROWSER=0 to leave it out.
+ARG FORUM_BROWSER=1
+RUN if [ "$FORUM_BROWSER" = 1 ]; then       apt-get update       && apt-get install -y --no-install-recommends chromium xvfb fonts-liberation       && mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix       && rm -rf /var/lib/apt/lists/*;     fi
+
 # Optional YouTube PO-token provider plugin (Settings → Downloads → PO-token provider). It goes
 # in its own directory, not site-packages, so yt-dlp only loads it when that setting is on;
 # loaded without a reachable provider it warns on every YouTube request. Keep the version in

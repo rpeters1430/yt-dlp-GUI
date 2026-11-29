@@ -381,6 +381,9 @@ Pass configuration variables through `.env` or the `environment:` block in `dock
 | `SOLVERR_PROXY_CA_URL` | unset | HTTP URL where entrypoint fetches Solverr's CA cert. |
 | `SOLVERR_PROXY_CA_SHA256` | unset | SHA-256 fingerprint of Solverr's CA for verification. |
 | `SOLVERR_PROXY_CA_ACTION` | `install` | Set to `remove` to uninstall the CA certificate. |
+| `FORUM_BROWSER` | `1` | Set to `0` to never start the forum browser (Link grabber → Forum logins). |
+| `FORUM_BROWSER_BIN` | auto | Path of the Chromium it uses. |
+| `FORUM_BROWSER_SANDBOX` | unset | `1` keeps Chromium's own sandbox; the container then needs a seccomp profile that allows user namespaces. |
 | `SOLVERR_PROXY_CA_ATTEMPTS` | `5` | Startup retry attempts while Solverr initializes. |
 
 ### Timeouts & Watchdogs
