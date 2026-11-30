@@ -138,6 +138,22 @@ test('a non-zero exit after the file was moved into place keeps the file', async
   assert.equal(result.filepath, file);
 });
 
+test('a killed download fails instead of passing for a stopped recording', { skip: process.platform === 'win32' }, async () => {
+  const scenario = { steps: [{ out: 'YTDLP_PROGRESS  10.0%|1MiB/s|00:30' }], heartbeat: true };
+  let pid;
+  const { promise, progress } = run(scenario, { onSpawn: (p) => { pid = p; } });
+  while (progress.length === 0) await new Promise((r) => setTimeout(r, 10));
+  process.kill(pid, 'SIGKILL');
+  await assert.rejects(promise, /yt-dlp was killed \(SIGKILL\)/);
+});
+
+test('reports the extras that were left out', async () => {
+  const { promise } = run({ steps: [{ out: 'YTDLP_NAS {"event":"skipped","stage":"EmbedThumbnail"}' }, { out: 'FILEPATH /x/é.mp4' }] });
+  const result = await promise;
+  assert.deepEqual(result.skippedSteps, ['thumbnail']);
+  assert.equal(result.filepath, '/x/é.mp4');
+});
+
 test('stopDownload sends SIGINT and the job resolves as stopped by the user', async () => {
   const { promise, progress, jobId } = run({
     steps: [{ out: 'YTDLP_PROGRESS  10.0%|1MiB/s|00:30' }],

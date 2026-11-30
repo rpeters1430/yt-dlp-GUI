@@ -163,3 +163,9 @@ test('a failed channel lookup is retried on the next episode', async (t) => {
   assert.equal(calls, 2);
   assert.ok(fs.existsSync(path.join(dir, 'Chan', 'poster.jpg')));
 });
+
+test('a video from another site is not labelled YouTube', () => {
+  const xml = require('./nfo').buildNfoXml({ title: 'T', videoId: 'x1', site: 'PornHub' });
+  assert.match(xml, /<uniqueid type="pornhub" default="true">x1</);
+  assert.match(xml, /<genre>PornHub</);
+});

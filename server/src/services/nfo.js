@@ -11,6 +11,11 @@ function escapeXml(value) {
     .replace(/'/g, '&apos;');
 }
 
+// The site a video came from, as yt-dlp names it ("Youtube", "PornHub"). Callers that don't
+// say are all YouTube ones.
+const isYoutube = (site) => !site || /^youtube/i.test(site);
+const idType = (site) => (isYoutube(site) ? 'youtube' : escapeXml(site.toLowerCase()));
+
 // yt-dlp's upload_date is YYYYMMDD; Kodi/Jellyfin's NFO schema wants YYYY-MM-DD for
 // <premiered> and a bare YYYY for <year>.
 function formatUploadDate(uploadDate) {
@@ -32,13 +37,13 @@ function buildNfoXml(info) {
     '<movie>',
     `  <title>${escapeXml(info.title)}</title>`,
     `  <plot>${escapeXml(info.description || '')}</plot>`,
-    info.videoId ? `  <uniqueid type="youtube" default="true">${escapeXml(info.videoId)}</uniqueid>` : null,
+    info.videoId ? `  <uniqueid type="${idType(info.site)}" default="true">${escapeXml(info.videoId)}</uniqueid>` : null,
     premiered ? `  <premiered>${premiered}</premiered>` : null,
     year ? `  <year>${year}</year>` : null,
     runtimeMinutes ? `  <runtime>${runtimeMinutes}</runtime>` : null,
     info.uploader ? `  <studio>${escapeXml(info.uploader)}</studio>` : null,
     info.uploader ? `  <director>${escapeXml(info.uploader)}</director>` : null,
-    '  <genre>YouTube</genre>',
+    `  <genre>${isYoutube(info.site) ? 'YouTube' : escapeXml(info.site)}</genre>`,
     ...tags.map((t) => `  <tag>${escapeXml(t)}</tag>`),
     info.sourceUrl ? `  <source>${escapeXml(info.sourceUrl)}</source>` : null,
     '</movie>',
@@ -74,7 +79,7 @@ function buildEpisodeNfoXml(info, { season } = {}) {
     Number.isFinite(season) ? `  <season>${season}</season>` : null,
     episode ? `  <episode>${episode}</episode>` : null,
     `  <plot>${escapeXml(info.description || '')}</plot>`,
-    info.videoId ? `  <uniqueid type="youtube" default="true">${escapeXml(info.videoId)}</uniqueid>` : null,
+    info.videoId ? `  <uniqueid type="${idType(info.site)}" default="true">${escapeXml(info.videoId)}</uniqueid>` : null,
     aired ? `  <aired>${aired}</aired>` : null,
     aired ? `  <premiered>${aired}</premiered>` : null,
     aired ? `  <year>${aired.slice(0, 4)}</year>` : null,

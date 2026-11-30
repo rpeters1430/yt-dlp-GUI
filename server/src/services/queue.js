@@ -465,6 +465,7 @@ async function runJob(job, signal) {
           tags: info.tags || info.categories || [],
           thumbnailUrl: thumbnail,
           videoId,
+          site: info.extractor_key || null,
           sourceUrl: info.webpage_url || job.url,
           channelUrl: info.channel_url || null,
           channelId: info.channel_id || null,
@@ -722,14 +723,15 @@ async function runJob(job, signal) {
           ? `Download completed with errors (file saved, may have gaps) -> ${result.filepath}`
           : `Download completed successfully -> ${result.filepath || 'unknown destination'}`;
 
-    appendLog(completionMsg);
+    const missing = result.skippedSteps?.length ? result.skippedSteps.join(', ') : '';
+    appendLog(missing ? `${completionMsg} (without ${missing})` : completionMsg);
     console.log(`[queue] [job:${job.id}] ${completionMsg}`);
     const filesize = measureDownloadSize(result.filepath, result.splitParts);
     const hasPoster = hasSidecarPoster(result.filepath);
     updateJob(job.id, {
       status: 'completed',
       percent: 100,
-      stage: result.splitParts && result.splitParts.length > 1 ? `Split into ${result.splitParts.length} chunks` : 'Completed',
+      stage: result.splitParts && result.splitParts.length > 1 ? `Split into ${result.splitParts.length} chunks` : missing ? `Completed without ${missing}` : 'Completed',
       filepath: result.filepath || null,
       split_parts: result.splitParts ? JSON.stringify(result.splitParts) : null,
       filesize,
@@ -856,7 +858,10 @@ function stopJob(id) {
 function removeJob(id, { deleteFile = false } = {}) {
   const job = getJobSummary(id);
   postprocessControllers.get(id)?.abort();
-  ytdlp.stopDownload(id, { abort: true });
+  // A running job clears its own work folder once its process is gone.
+  if (!ytdlp.stopDownload(id, { abort: true }) && job && job.status !== 'downloading') {
+    try { nasProcessing.clearFailedWorkDirectory(path.sep, { jobId: id }); } catch (_) {}
+  }
   if (deleteFile && job && job.filepath) {
     require('./cleanup').removeMediaFiles(id, job.filepath, job.split_parts);
   }

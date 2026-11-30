@@ -17,7 +17,8 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 from yt_dlp import YoutubeDL
-from yt_dlp.postprocessor.ffmpeg import FFmpegMergerPP, FFmpegMetadataPP
+from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
+from yt_dlp.postprocessor.ffmpeg import FFmpegMergerPP, FFmpegMetadataPP, FFmpegSubtitlesConvertorPP, FFmpegVideoRemuxerPP
 
 
 class OptimizerTests(unittest.TestCase):
@@ -100,6 +101,81 @@ class OptimizerTests(unittest.TestCase):
             self.assertEqual(probe['chapters'][0]['tags']['title'], 'Preserved chapter')
 
 
+    def embed_thumbnail(self, folder, make_image):
+        # A % in the name must not be read as a frame number pattern.
+        video, image = folder / '100% done.mp4', folder / '100% done.jpg'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=1', '-c:v', 'mpeg4', str(video)], check=True)
+        make_image(image)
+        ydl = YoutubeDL({'quiet': True, 'no_warnings': True})
+        module.NasOptimizerPP(ydl).run({})
+        info = {'filepath': str(video), 'ext': 'mp4', 'thumbnails': [{'id': '0', 'filepath': str(image)}],
+                '__files_to_move': {str(image): str(image)}}
+        EmbedThumbnailPP(ydl).run(info)
+        self.assertEqual([p.name for p in folder.iterdir()], [video.name], 'no image or temporary file is left behind')
+        probe = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', str(video)]))
+        return [stream['codec_name'] for stream in probe['streams']]
+
+    def test_thumbnail_that_is_not_what_its_extension_says_is_converted_and_embedded(self):
+        # GIF stands in for AVIF, which not every ffmpeg can encode.
+        def gif(path):
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=1:r=1', '-f', 'gif', str(path)], check=True)
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.embed_thumbnail(pathlib.Path(folder), gif), ['mpeg4', 'png'])
+
+    def optional(self, original, path, stage='Metadata', **info):
+        ydl = YoutubeDL({'quiet': True, 'no_warnings': True})
+        module.NasOptimizerPP(ydl).run({})
+        return module.optional_step(stage, original)(FFmpegMetadataPP(ydl), {'filepath': str(path), **info})
+
+    def test_a_failed_extra_is_left_out_unless_the_video_is_the_problem(self):
+        def broken(_self, info):
+            info['duration'] = 1
+            raise ValueError('bad tags')
+        with tempfile.TemporaryDirectory() as folder:
+            video, corrupt = pathlib.Path(folder) / 'v.mp4', pathlib.Path(folder) / 'c.mp4'
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=1', '-c:v', 'mpeg4', str(video)], check=True)
+            corrupt.write_bytes(b'nope')
+            leftover = pathlib.Path(folder) / 'v.temp.mp4'
+            leftover.write_bytes(b'')
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(self.optional(broken, video, duration=9)[1]['duration'], 9)
+            self.assertIn('"event": "skipped"', output.getvalue())
+            self.assertFalse(leftover.exists())
+            with self.assertRaisesRegex(ValueError, 'bad tags'):
+                self.optional(broken, corrupt)
+            # Already on disk: it may have been cut before, so only a fresh download can tell.
+            with self.assertRaisesRegex(ValueError, 'bad tags'):
+                self.optional(broken, video, 'ModifyChapters', __real_download=False)
+            self.optional(broken, video, 'ModifyChapters', __real_download=True)
+
+    def test_a_broken_subtitle_language_does_not_cost_the_others(self):
+        with tempfile.TemporaryDirectory() as folder:
+            good, bad = pathlib.Path(folder) / 'v.en.vtt', pathlib.Path(folder) / 'v.de.vtt'
+            good.write_text('WEBVTT\n\n00:00.000 --> 00:02.000\nhi\n')
+            bad.write_text('<html>blocked</html>')
+            ydl = YoutubeDL({'quiet': True, 'no_warnings': True})
+            module.NasOptimizerPP(ydl).run({})
+            info = {'requested_subtitles': {'de': {'ext': 'vtt', 'filepath': str(bad)}, 'en': {'ext': 'vtt', 'filepath': str(good)}},
+                    '__files_to_move': {str(good): str(good), str(bad): str(bad)}}
+            converted, info = module.run_subtitle_conversion(FFmpegSubtitlesConvertorPP(ydl, format='srt'), info)
+            self.assertEqual([s['ext'] for s in info['requested_subtitles'].values()], ['srt'])
+            self.assertEqual(converted, [str(good)])
+            self.assertEqual(sorted(p.name for p in pathlib.Path(folder).iterdir()), ['v.en.srt', 'v.en.vtt'])
+
+    def test_ts_remux_refuses_video_that_would_be_dropped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            video = pathlib.Path(folder) / 'v.mkv'
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=1', '-c:v', 'mjpeg', str(video)], check=True)
+            ydl = YoutubeDL({'quiet': True, 'no_warnings': True})
+            module.NasOptimizerPP(ydl).run({})
+            _, info = FFmpegVideoRemuxerPP(ydl, preferedformat='ts').run({'filepath': str(video), 'ext': 'mkv'})
+            self.assertEqual((info['filepath'], info['ext']), (str(video), 'mkv'))
+
+    def test_unreadable_thumbnail_keeps_the_video(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.embed_thumbnail(pathlib.Path(folder), lambda path: path.write_text('<html>blocked</html>')), ['mpeg4'])
+
     def test_failed_cross_filesystem_publish_preserves_source_and_existing_destination(self):
         with tempfile.TemporaryDirectory() as folder:
             source, destination = pathlib.Path(folder) / 'source.mp4', pathlib.Path(folder) / 'final.mp4'
@@ -128,7 +204,7 @@ class OptimizerTests(unittest.TestCase):
                 with module.processing_slot('Metadata'):
                     raise ValueError('bad media')
         events = [json.loads(line.split(' ', 1)[1]) for line in output.getvalue().splitlines()]
-        self.assertEqual([event['event'] for event in events], ['waiting', 'started', 'finished'])
+        self.assertEqual([event['event'] for event in events], ['waiting', 'started', 'failed'])
         self.assertGreaterEqual(events[-1]['seconds'], 0)
 
 

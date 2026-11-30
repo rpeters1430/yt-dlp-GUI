@@ -693,6 +693,9 @@ function expectedOutputExt({ audioOnly, container }) {
   return container === 'mkv' || container === 'ts' || container === 'webm' ? container : 'mp4';
 }
 
+// Files yt-dlp can embed a thumbnail into; it fails the download for any other.
+const THUMBNAIL_EXTS = new Set(['mp4', 'mkv', 'm4a', 'mp3', 'opus', 'flac', 'ogg']);
+
 // Containers embedThumbnailFromUrl can add an attached picture to.
 const THUMBNAIL_FALLBACK_EXTS = new Set(['mp4', 'm4a', 'mp3']);
 
@@ -769,6 +772,11 @@ function resolveDownloadOptions(url, options = {}) {
     resolved.sponsorblockRemove = '';
     adjustments.push(`Skipped SponsorBlock: it only covers YouTube (this link is ${siteName})`);
   }
+  if (normalizeCategories(resolved.sponsorblockRemove) && String(resolved.downloadSections || '').trim()) {
+    // Its times are for the whole video, so on a trimmed one they'd cut the wrong parts.
+    resolved.sponsorblockRemove = '';
+    adjustments.push('Skipped SponsorBlock: it doesn\'t apply to a trimmed download');
+  }
   if (resolved.liveFromStart && !caps.liveFromStart) {
     resolved.liveFromStart = false;
     adjustments.push(`Skipped "record from broadcast start": yt-dlp doesn't support it for ${siteName}`);
@@ -796,6 +804,9 @@ function resolveDownloadOptions(url, options = {}) {
   if (resolved.embedThumbnail && caps.thumbnail === false) {
     resolved.embedThumbnail = false;
     adjustments.push('Skipped thumbnail embedding: this video has no thumbnail');
+  } else if (resolved.embedThumbnail && !THUMBNAIL_EXTS.has(expectedOutputExt(resolved))) {
+    resolved.embedThumbnail = false;
+    adjustments.push(`Skipped thumbnail embedding: .${expectedOutputExt(resolved)} files can't hold one`);
   } else if (resolved.embedThumbnail && caps.thumbnailConvertible === false) {
     // yt-dlp would pick a thumbnail it can't convert (e.g. AVIF) and fail the whole job in
     // post-processing. MKV takes it as a plain attachment; other outputs get the site's
@@ -885,11 +896,11 @@ function buildDownloadArgs(url, rawOptions = {}) {
     }
   } else {
     args.push('-f', buildFormatSelector({ formatSelector, quality, container }));
-    if (container === 'ts' || container === 'mkv' || container === 'webm') {
-      args.push('--merge-output-format', container);
-    } else {
-      args.push('--merge-output-format', 'mp4');
-    }
+    // A site without WebM streams can't be merged into one: ffmpeg refuses H.264/AAC.
+    args.push('--merge-output-format', { mkv: 'mkv', webm: 'webm/mkv' }[container] || 'mp4');
+    // yt-dlp accepts TS neither for merging nor for --remux-video. The plugin keeps the original
+    // when the video's codec doesn't fit in one, so without it the file stays as it is.
+    if (container === 'ts' && nasProcessing.enabled()) args.push('--use-postprocessor', 'FFmpegVideoRemuxer:preferedformat=ts');
   }
 
   if (subtitles && !audioOnly) {
@@ -900,10 +911,11 @@ function buildDownloadArgs(url, rawOptions = {}) {
     if (caps.autoSubs && options.useAutoSubs !== false) {
       subArgs.push('--write-auto-subs');
     }
-    // Subtitles in webvtt/ttml formats fail to embed into MP4 containers unless converted to srt.
+    // Subtitles in webvtt/ttml formats fail to embed into MP4 containers unless converted to srt;
+    // WebM takes only webvtt.
     subArgs.push(
       '--sub-langs', subLangs || 'en.*',
-      '--convert-subs', 'srt',
+      '--convert-subs', container === 'webm' ? 'vtt' : 'srt',
       '--embed-subs',
       '--compat-options', 'no-keep-subs',
     );
@@ -1068,14 +1080,15 @@ function sendWindowsCtrlBreak(pid, onLog) {
   return true;
 }
 
-function cleanupPartialFiles(filepath) {
+// `keepOutput` spares the file itself: it was there, complete, before this run.
+function cleanupPartialFiles(filepath, { keepOutput = false } = {}) {
   if (!filepath) return;
   const dir = path.dirname(filepath);
   const ext = path.extname(filepath);
   // A merged download's destination is first one of its format files ("name.f137.mp4"); strip
   // the format id so the other format's file ("name.f251.webm") is found too.
   const base = path.basename(filepath, ext).replace(/\.f\d+(?:-\w+)?$/, '');
-  for (const candidate of [filepath, `${filepath}.part`, `${filepath}.ytdl`]) {
+  for (const candidate of [...(keepOutput ? [] : [filepath]), `${filepath}.part`, `${filepath}.ytdl`]) {
     try {
       if (fs.existsSync(candidate)) fs.unlinkSync(candidate);
     } catch (_) {}
@@ -1083,7 +1096,7 @@ function cleanupPartialFiles(filepath) {
   try {
     for (const name of fs.readdirSync(dir)) {
       if (!name.startsWith(`${base}.`)) continue;
-      if (/\.(part|ytdl|temp)$/i.test(name) || /\.temp\.[^.]+$/i.test(name) || /^\.f\d+\./i.test(name.slice(base.length))) {
+      if (/\.(part|ytdl|temp|part-Frag\d+)$/i.test(name) || /\.temp\.[^.]+$/i.test(name) || /^\.f\d+\./i.test(name.slice(base.length))) {
         try { fs.unlinkSync(path.join(dir, name)); } catch (_) {}
       }
     }
@@ -1372,6 +1385,7 @@ async function download(url, options = {}, onProgress, onLog) {
     let quietWorkNoted = false;
     let waitingForProcessing = false;
     let processingStep = null;
+    const skippedSteps = new Set();
     function armIdleTimer(delayMs) {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(onIdle, delayMs);
@@ -1514,7 +1528,7 @@ async function download(url, options = {}, onProgress, onLog) {
           try { event = JSON.parse(trimmed.slice('YTDLP_NAS '.length)); } catch (_) { continue; }
           const names = { Merger: 'Merging streams', Metadata: 'Embedding metadata', EmbedSubtitle: 'Embedding subtitles',
             ModifyChapters: 'Applying SponsorBlock cuts', EmbedThumbnail: 'Embedding artwork', MoveFiles: 'Saving final file',
-            ExtractAudio: 'Extracting audio' };
+            ExtractAudio: 'Extracting audio', VideoRemuxer: 'Changing container' };
           const name = names[event.stage] || `Processing ${event.stage || 'video'}`;
           if (event.event === 'waiting' || event.event === 'started') {
             waitingForProcessing = event.event === 'waiting';
@@ -1525,9 +1539,12 @@ async function download(url, options = {}, onProgress, onLog) {
             }
             processingStep = event.stage;
             reportProgress(99, null, null, waitingForProcessing ? `Waiting for processing slot — ${name.toLowerCase()}…` : `${name}…`, true);
-          } else if (event.event === 'finished') {
+          } else if (event.event === 'skipped') {
+            skippedSteps.add({ EmbedThumbnail: 'thumbnail', EmbedSubtitle: 'subtitles', Metadata: 'metadata',
+              ModifyChapters: 'SponsorBlock cuts', VideoRemuxer: 'container change' }[event.stage] || event.stage);
+          } else if (event.event === 'finished' || event.event === 'failed') {
             waitingForProcessing = false;
-            onLog && onLog(`[processing] ${name} finished in ${Number(event.seconds || 0).toFixed(1)}s`);
+            onLog && onLog(`[processing] ${name} ${event.event === 'failed' ? 'failed after' : 'finished in'} ${Number(event.seconds || 0).toFixed(1)}s`);
           } else if (event.event === 'combined') {
             onLog && onLog('[processing] Metadata was embedded during the merge; skipped a separate full-file rewrite');
           }
@@ -1622,6 +1639,9 @@ async function download(url, options = {}, onProgress, onLog) {
       processLines(lines, isStderr);
     }
 
+    // A character split across two chunks would otherwise be garbled, paths included.
+    proc.stdout.setEncoding?.('utf8');
+    proc.stderr.setEncoding?.('utf8');
     proc.stdout.on('data', (chunk) => handleChunk(chunk, false));
     proc.stderr.on('data', (chunk) => handleChunk(chunk, true));
 
@@ -1639,7 +1659,7 @@ async function download(url, options = {}, onProgress, onLog) {
       }
       if (wasAborted) {
         if (!finalFilepath && filepath) {
-          if (!nasProcessing.clearFailedWorkDirectory(options.outputTemplate || `${VIDEO_DIR}/${DEFAULT_OUTPUT_TEMPLATE}`, options)) cleanupPartialFiles(filepath);
+          if (!nasProcessing.clearFailedWorkDirectory(options.outputTemplate || `${VIDEO_DIR}/${DEFAULT_OUTPUT_TEMPLATE}`, options)) cleanupPartialFiles(filepath, { keepOutput: reusedOutput });
         }
         return reject(new Error('Download aborted by user'));
       }
@@ -1649,7 +1669,9 @@ async function download(url, options = {}, onProgress, onLog) {
       // Covers both the common case (yt-dlp catches SIGINT itself and exits with a non-zero
       // code, so signal is null here) and the escalated-kill case (SIGTERM/SIGKILL actually
       // terminates it, so Node reports the real signal).
-      const stoppedByUser = wasStoppedByUser || signal === 'SIGINT' || signal === 'SIGTERM' || signal === 'SIGKILL';
+      // A live capture something else killed keeps what it recorded; any other download is
+      // incomplete (an out-of-memory kill during a merge, for example).
+      const stoppedByUser = wasStoppedByUser || (!!signal && !!(options.isLive || options.waitForLive));
       const errSummary = summarizeErrorOutput(stderr);
       // yt-dlp exits non-zero if *any* error was reported, including ones it recovered from
       // (e.g. a live capture skipping fragments that returned no data). If it still got as
@@ -1658,6 +1680,10 @@ async function download(url, options = {}, onProgress, onLog) {
         && !!finalFilepath && fs.existsSync(finalFilepath);
       if (code !== 0 && !stoppedByUser && !completedWithErrors) {
         let errMsg = errSummary || `yt-dlp exited with code ${code}`;
+        if (signal) {
+          const memory = signal === 'SIGKILL' ? ', possibly because the system ran out of memory' : '';
+          errMsg = `yt-dlp was killed (${signal})${memory}. ${errSummary}`.trim();
+        }
         // The leftover fragments would keep the disk full and fail every download after this
         // one, so a disk-full failure removes them instead of keeping them for a resume.
         const work = nasProcessing.workingPaths(options.outputTemplate || `${VIDEO_DIR}/${DEFAULT_OUTPUT_TEMPLATE}`, options);
@@ -1665,7 +1691,7 @@ async function download(url, options = {}, onProgress, onLog) {
           if (work.directory && processingStep === 'MoveFiles') {
             errMsg = `Out of disk space saving to the library: completed work files retained for retry. ${errMsg}`;
           } else {
-            if (!nasProcessing.clearFailedWorkDirectory(options.outputTemplate || `${VIDEO_DIR}/${DEFAULT_OUTPUT_TEMPLATE}`, options)) cleanupPartialFiles(filepath);
+            if (!nasProcessing.clearFailedWorkDirectory(options.outputTemplate || `${VIDEO_DIR}/${DEFAULT_OUTPUT_TEMPLATE}`, options)) cleanupPartialFiles(filepath, { keepOutput: reusedOutput });
             errMsg = `Out of disk space: removed the partial files for this download. ${errMsg}`;
           }
         }
@@ -1691,7 +1717,7 @@ async function download(url, options = {}, onProgress, onLog) {
         onLog && onLog(`[completed] Successfully saved: ${filepath || ''}`);
       }
       if (finalFilepath) nasProcessing.cleanupEmptyWorkDirectory(options.outputTemplate || `${VIDEO_DIR}/${DEFAULT_OUTPUT_TEMPLATE}`, options);
-      resolve({ filepath, command: commandStr, stoppedByUser, completedWithErrors });
+      resolve({ filepath, command: commandStr, stoppedByUser, completedWithErrors, skippedSteps: [...skippedSteps] });
     });
 
     proc.on('error', (err) => {

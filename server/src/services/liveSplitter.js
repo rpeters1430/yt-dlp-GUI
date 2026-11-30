@@ -122,7 +122,8 @@ async function splitRecording(filepath, chunkDurationMins, onLog = () => {}, onS
   const base = path.basename(filepath, ext);
   const expectedParts = duration ? Math.ceil(duration / chunkSeconds) : 2;
   const padFormat = expectedParts > 99 ? '%03d' : '%02d';
-  const pattern = path.join(dir, `${base}.part${padFormat}${ext}`);
+  // The segment muxer reads % as a part number wherever it appears, folders included.
+  const pattern = `${path.join(dir, base).replace(/%/g, '%%')}.part${padFormat}${ext.replace(/%/g, '%%')}`;
 
   onLog(`Splitting recording${duration ? ` (${formatDuration(duration)})` : ''} into ${mins}-minute chunks with lossless stream copy…`);
 
@@ -133,16 +134,22 @@ async function splitRecording(filepath, chunkDurationMins, onLog = () => {}, onS
     '-c', 'copy',
     '-map', '0',
     '-f', 'segment',
+    // Names the parts this run wrote, so leftovers of an earlier split aren't taken for them.
+    '-segment_list', 'pipe:1',
+    '-segment_list_type', 'csv',
     '-segment_time', String(chunkSeconds),
     '-segment_start_number', '1',
     '-reset_timestamps', '1',
     pattern,
   ];
 
+  let segmentList = '';
   const exitCode = await processingGate.run(() => new Promise((resolve) => {
     if (!isActive()) return resolve(-1);
     const proc = spawn(getFfmpegBin(), args, { signal });
     let stderr = '';
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (d) => { segmentList += d; });
     proc.stderr.on('data', (d) => { stderr += d; });
     proc.on('close', (code) => {
       if (code !== 0) {
@@ -160,30 +167,35 @@ async function splitRecording(filepath, chunkDurationMins, onLog = () => {}, onS
     onFinish: seconds => onLog(`Splitting finished in ${seconds.toFixed(1)}s`),
   });
 
+  // Each line is "name",start,end; only the part number is needed from it.
+  const numbers = new Set([...segmentList.matchAll(/\.part(\d+)[^\n]*,[\d.]+,[\d.]+\s*$/gm)].map((m) => parseInt(m[1], 10)));
+  // The part being written when ffmpeg failed isn't in the list yet.
+  if (exitCode !== 0) numbers.add(Math.max(0, ...numbers) + 1);
+  const partFiles = [];
+  for (const num of numbers) {
+    const name = `${base}.part${String(num).padStart(expectedParts > 99 ? 3 : 2, '0')}${ext}`;
+    try {
+      const { size } = fs.statSync(path.join(dir, name));
+      if (size > 0) partFiles.push({ path: path.join(dir, name), num, name, size });
+    } catch (_) {}
+  }
+
   if (exitCode !== 0) {
+    for (const p of partFiles) {
+      try { fs.unlinkSync(p.path); } catch (_) {}
+    }
     onLog(`[warning] Failed to split recording with FFmpeg (code ${exitCode}). Retaining original single file.`);
     return { split: false, files: [filepath], duration, error: `FFmpeg exited with code ${exitCode}` };
   }
 
-  // Find generated part files
-  const partRegex = new RegExp(`^${escapeRegex(base)}\\.part(\\d+)${escapeRegex(ext)}$`, 'i');
-  let partFiles = [];
-  try {
-    const entries = fs.readdirSync(dir);
-    for (const entry of entries) {
-      const match = entry.match(partRegex);
-      if (match) {
-        const full = path.join(dir, entry);
-        try {
-          const st = fs.statSync(full);
-          if (st.size > 0) {
-            partFiles.push({ path: full, num: parseInt(match[1], 10), name: entry, size: st.size });
-          }
-        } catch (_) {}
-      }
+  // The parts replace the recording, so they have to add up to it.
+  const splitBytes = partFiles.reduce((total, p) => total + p.size, 0);
+  if (partFiles.length > 1 && splitBytes < fs.statSync(filepath).size * 0.9) {
+    for (const p of partFiles) {
+      try { fs.unlinkSync(p.path); } catch (_) {}
     }
-  } catch (err) {
-    onLog(`[error] Could not read output directory: ${err.message}`);
+    onLog('[warning] The parts are smaller than the recording. Keeping the original file.');
+    return { split: false, files: [filepath], duration, error: 'Incomplete split' };
   }
 
   partFiles.sort((a, b) => a.num - b.num);
@@ -220,10 +232,6 @@ async function splitRecording(filepath, chunkDurationMins, onLog = () => {}, onS
     count: resultPaths.length,
     chunkDurationMins: mins,
   };
-}
-
-function escapeRegex(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function formatBytes(bytes) {

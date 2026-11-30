@@ -11,9 +11,13 @@ import threading
 import time
 
 from yt_dlp.postprocessor.common import PostProcessor
-from yt_dlp.utils import PostProcessingError
+from yt_dlp.utils import PostProcessingError, prepend_extension, replace_extension
 from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
-from yt_dlp.postprocessor.ffmpeg import FFmpegMergerPP, FFmpegMetadataPP, FFmpegPostProcessor
+from yt_dlp.postprocessor.ffmpeg import (
+    FFmpegEmbedSubtitlePP, FFmpegMergerPP, FFmpegMetadataPP, FFmpegPostProcessor,
+    FFmpegSubtitlesConvertorPP, FFmpegVideoRemuxerPP,
+)
+from yt_dlp.postprocessor.modify_chapters import ModifyChaptersPP
 from yt_dlp.postprocessor.movefilesafterdownload import MoveFilesAfterDownloadPP
 
 ORIGINAL_FFMPEG = FFmpegPostProcessor.real_run_ffmpeg
@@ -21,6 +25,10 @@ ORIGINAL_MERGER = FFmpegMergerPP.run
 ORIGINAL_METADATA = FFmpegMetadataPP.run
 ORIGINAL_THUMBNAIL = EmbedThumbnailPP.run
 ORIGINAL_MOVE = MoveFilesAfterDownloadPP.run
+ORIGINAL_SUBTITLES = FFmpegEmbedSubtitlePP.run
+ORIGINAL_SUBTITLE_CONVERSION = FFmpegSubtitlesConvertorPP.run
+ORIGINAL_REMUX = FFmpegVideoRemuxerPP.run
+ORIGINAL_CHAPTERS = ModifyChaptersPP.run
 LOCAL = threading.local()
 INSTALLED = False
 
@@ -54,10 +62,12 @@ def processing_slot(stage):
         LOCAL.depth = 1
         start = time.monotonic()
         emit('started', stage)
+        outcome = 'failed'
         try:
             yield
+            outcome = 'finished'
         finally:
-            emit('finished', stage, seconds=round(time.monotonic() - start, 3))
+            emit(outcome, stage, seconds=round(time.monotonic() - start, 3))
     finally:
         LOCAL.depth = 0
         if connection:
@@ -115,6 +125,69 @@ def run_ffmpeg(self, inputs, outputs, **kwargs):
     return result
 
 
+def is_readable(processor, path):
+    try:
+        return bool(processor.get_metadata_object(path).get('streams'))
+    except Exception:
+        return False
+
+
+def optional_step(stage, original):
+    """An extra that fails is left out with a warning instead of failing the whole download.
+
+    Only while the media file itself is fine: an unreadable one still fails the job.
+    """
+    def run(self, info):
+        if not hasattr(self._downloader, '_nas_optimizer'):
+            return original(self, info)
+        path = info['filepath']
+        before = {key: info[key] for key in ('chapters', 'duration', 'ext', 'format') if key in info}
+        try:
+            return original(self, info)
+        except Exception as error:
+            if not is_readable(self, path):
+                raise
+            # yt-dlp found an output an earlier run may already have cut; only a fresh download
+            # can tell, and the app does that when this error reaches it.
+            if stage == 'ModifyChapters' and not info.get('__real_download'):
+                raise
+            info.update(before)
+            with contextlib.suppress(OSError):
+                os.unlink(prepend_extension(path, 'temp'))
+            self.report_warning(f'{stage} failed and was left out: {error}')
+            emit('skipped', stage)
+            return [], info
+    return run
+
+
+def run_subtitle_conversion(self, info):
+    """Convert one language at a time, dropping any the site sent broken."""
+    subtitles = info.get('requested_subtitles')
+    if not hasattr(self._downloader, '_nas_optimizer') or not subtitles:
+        return ORIGINAL_SUBTITLE_CONVERSION(self, info)
+    to_delete = []
+    for language in list(subtitles):
+        single = {**info, 'requested_subtitles': {language: subtitles[language]}}
+        try:
+            converted, _ = ORIGINAL_SUBTITLE_CONVERSION(self, single)
+            result = single['requested_subtitles'][language].get('filepath')
+            # What ffmpeg makes of something that isn't subtitles, such as an error page.
+            if result and os.path.exists(result) and not os.path.getsize(result):
+                raise PostProcessingError('the file holds no subtitles')
+        except Exception as error:
+            path = subtitles.pop(language)['filepath']
+            for file in (path, replace_extension(path, self.format)):
+                info['__files_to_move'].pop(file, None)
+                with contextlib.suppress(OSError):
+                    os.unlink(file)
+            self.report_warning(f'Left out the {language} subtitles, which could not be converted: {error}')
+            emit('skipped', 'EmbedSubtitle')
+        else:
+            subtitles[language] = single['requested_subtitles'][language]
+            to_delete.extend(converted)
+    return to_delete, info
+
+
 def run_merger(self, info):
     LOCAL.merge_info = info
     try:
@@ -130,11 +203,71 @@ def run_metadata(self, info):
     return ORIGINAL_METADATA(self, info)
 
 
+def is_known_image(path):
+    with open(path, 'rb') as image:
+        head = image.read(12)
+    return (head.startswith((b'\xff\xd8\xff', b'\x89PNG\r\n\x1a\n'))
+            or (head[:4] == b'RIFF' and head[8:] == b'WEBP'))
+
+
+def fix_thumbnail(self, info):
+    """Convert a thumbnail yt-dlp can't embed, going by its content. False if it can't be read.
+
+    Asked by an impersonated browser, some sites answer an image URL with AVIF. yt-dlp saves it
+    as .jpg and then can't embed it.
+    """
+    entry = next((t for t in reversed(info.get('thumbnails') or []) if t.get('filepath')), None)
+    path = entry and entry['filepath']
+    if not path or not os.path.exists(path) or is_known_image(path):
+        return True
+    fixed = replace_extension(path, 'png')
+    temporary = prepend_extension(fixed, 'converted')
+    try:
+        # -update 1: a % in the title is part of the name, not a frame number pattern.
+        self.real_run_ffmpeg([(path, [])], [(temporary, ['-frames:v', '1', '-update', '1'])])
+        os.replace(temporary, fixed)
+    except (PostProcessingError, OSError) as error:
+        self.report_warning(f'Skipped embedding the thumbnail: could not convert the image the site sent ({error})')
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        if not self._already_have_thumbnail:
+            self._delete_downloaded_files(path, info=info)
+        emit('skipped', 'EmbedThumbnail')
+        return False
+    if fixed != path:
+        os.unlink(path)
+        entry['filepath'] = fixed
+        moves = info.get('__files_to_move', {})
+        if path in moves:
+            moves[fixed] = replace_extension(moves.pop(path), 'png')
+    return True
+
+
 def run_thumbnail(self, info):
     if not hasattr(self._downloader, '_nas_optimizer'):
         return ORIGINAL_THUMBNAIL(self, info)
     with processing_slot('EmbedThumbnail'):
-        return ORIGINAL_THUMBNAIL(self, info)
+        if not fix_thumbnail(self, info):
+            return [], info
+        try:
+            return ORIGINAL_THUMBNAIL(self, info)
+        except Exception:
+            # Nothing will use the image now.
+            if not self._already_have_thumbnail:
+                self._delete_downloaded_files(
+                    *(t.get('filepath') for t in info.get('thumbnails') or []), info=info)
+            raise
+
+
+def run_remux(self, info):
+    """TS can't hold every codec, and ffmpeg drops what doesn't fit without an error."""
+    if hasattr(self._downloader, '_nas_optimizer') and self.mapping == 'ts' and info['ext'] != 'ts':
+        streams = self.get_metadata_object(info['filepath'])['streams']
+        video = {s.get('codec_name') for s in streams if s.get('codec_type') == 'video'}
+        unsupported = video - {'h264', 'hevc', 'mpeg2video', 'mpeg4'}
+        if unsupported:
+            raise PostProcessingError(f'TS files cannot hold {", ".join(map(str, unsupported))} video')
+    return ORIGINAL_REMUX(self, info)
 
 
 def atomic_move(source, destination):
@@ -202,8 +335,12 @@ class NasOptimizerPP(PostProcessor):
         if not INSTALLED:
             FFmpegPostProcessor.real_run_ffmpeg = run_ffmpeg
             FFmpegMergerPP.run = run_merger
-            FFmpegMetadataPP.run = run_metadata
-            EmbedThumbnailPP.run = run_thumbnail
+            FFmpegMetadataPP.run = optional_step('Metadata', run_metadata)
+            EmbedThumbnailPP.run = optional_step('EmbedThumbnail', run_thumbnail)
+            FFmpegEmbedSubtitlePP.run = optional_step('EmbedSubtitle', ORIGINAL_SUBTITLES)
+            FFmpegSubtitlesConvertorPP.run = run_subtitle_conversion
+            FFmpegVideoRemuxerPP.run = optional_step('VideoRemuxer', run_remux)
+            ModifyChaptersPP.run = optional_step('ModifyChapters', ORIGINAL_CHAPTERS)
             MoveFilesAfterDownloadPP.run = run_move
             INSTALLED = True
         return [], info

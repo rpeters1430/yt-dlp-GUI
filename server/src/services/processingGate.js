@@ -74,7 +74,8 @@ function createProcessingGate(limit = 1) {
         }
         socket.on('data', read);
       });
-      server.once('error', reject);
+      // Let the next download try again rather than fail them all until a restart.
+      server.once('error', error => { listener = null; reject(error); });
       server.listen(0, '127.0.0.1', () => {
         server.unref();
         resolve({
