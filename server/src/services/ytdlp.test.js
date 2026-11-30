@@ -542,7 +542,42 @@ test('WebM video downloads prefer WebM/Opus streams and merge to webm', () => {
   const args = buildDownloadArgs('https://www.youtube.com/watch?v=abc123', { container: 'webm' });
   const mergeIdx = args.indexOf('--merge-output-format');
   assert.notEqual(mergeIdx, -1);
-  assert.equal(args[mergeIdx + 1], 'webm');
+  // MKV when the site has no WebM streams to merge.
+  assert.equal(args[mergeIdx + 1], 'webm/mkv');
+});
+
+test('ts output is remuxed after the download, since yt-dlp rejects it as a merge format', () => {
+  const { buildDownloadArgs } = require('./ytdlp');
+  const args = buildDownloadArgs('https://www.twitch.tv/videos/1', { container: 'ts' });
+  assert.equal(args[args.indexOf('--merge-output-format') + 1], 'mp4');
+  assert.ok(args.includes('FFmpegVideoRemuxer:preferedformat=ts'));
+});
+
+test('extras the output cannot hold are dropped up front', () => {
+  const { resolveDownloadOptions } = require('./ytdlp');
+  const url = 'https://www.youtube.com/watch?v=abc123';
+  for (const options of [{ container: 'webm' }, { container: 'ts' }, { container: 'wav', audioOnly: true }]) {
+    assert.equal(resolveDownloadOptions(url, { ...options, embedThumbnail: true }).options.embedThumbnail, false);
+  }
+  assert.equal(resolveDownloadOptions(url, { container: 'mp4', embedThumbnail: true }).options.embedThumbnail, true);
+  const trimmed = { sponsorblockRemove: 'sponsor', downloadSections: '*0-10' };
+  assert.equal(resolveDownloadOptions(url, trimmed).options.sponsorblockRemove, '');
+});
+
+test('cleanupPartialFiles spares an output that was there before', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { cleanupPartialFiles } = require('./ytdlp');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytdlp-partial-'));
+  try {
+    const dest = path.join(dir, 'v.mp4');
+    for (const f of [dest, path.join(dir, 'v.mp4.part-Frag12')]) fs.writeFileSync(f, 'x');
+    cleanupPartialFiles(dest, { keepOutput: true });
+    assert.deepEqual(fs.readdirSync(dir), ['v.mp4']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('cleanupPartialFiles from a format file also removes the other format and merge temp files', () => {

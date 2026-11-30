@@ -23,7 +23,10 @@ describe('liveSplitter service', () => {
   });
 
   test('probes file duration and splits a video into chunks', async () => {
-    const inputVideo = path.join(TEST_DIR, 'broadcast_stream.mp4');
+    const inputVideo = path.join(TEST_DIR, '100% broadcast, "live".mp4'.replace(process.platform === 'win32' ? /"/g : /$^/, ''));
+    // Left by an earlier split of a longer recording.
+    const stale = inputVideo.replace(/\.mp4$/, '.part09.mp4');
+    fs.writeFileSync(stale, 'old');
     // Generate a 6-second test video
     const ffmpegBin = liveSplitter.getFfmpegBin();
     const gen = spawnSync(ffmpegBin, [
@@ -50,6 +53,7 @@ describe('liveSplitter service', () => {
     const splitResult = await liveSplitter.splitRecording(inputVideo, 0.05, (msg) => splitLogs.push(msg));
     assert.equal(splitResult.split, true);
     assert.ok(splitResult.files.length >= 2, 'Should create at least 2 part files');
+    assert.ok(!splitResult.files.includes(stale));
     assert.equal(fs.existsSync(inputVideo), false, 'Original unsplit file should be removed');
     for (const file of splitResult.files) {
       assert.ok(fs.existsSync(file), `Part file exists: ${file}`);
