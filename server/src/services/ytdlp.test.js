@@ -793,8 +793,10 @@ test('NAS optimization is bundled with conservative metadata fusion eligibility'
   assert.ok(args.includes('NasOptimizer:fuse=true;when=pre_process'));
   const plain = buildDownloadArgs('https://www.youtube.com/watch?v=abc123', {});
   assert.ok(!plain.includes('Merger+ffmpeg_o:-movflags -faststart'));
-  const complex = buildDownloadArgs('https://www.youtube.com/watch?v=abc123', { embedMetadata: true, sponsorblockRemove: 'sponsor' });
-  assert.ok(complex.includes('NasOptimizer:fuse=false;when=pre_process'));
+  const withExtras = buildDownloadArgs('https://www.youtube.com/watch?v=abc123', { embedMetadata: true, subtitles: true, sponsorblockRemove: 'sponsor' });
+  assert.ok(withExtras.includes('NasOptimizer:fuse=true;when=pre_process'));
+  const liveSplit = buildDownloadArgs('https://www.youtube.com/watch?v=abc123', { embedMetadata: true, splitLiveChunks: true });
+  assert.ok(liveSplit.includes('NasOptimizer:fuse=false;when=pre_process'));
 });
 
 test('VOD work directories preserve the final destination without absolute output bypass', () => {

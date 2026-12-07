@@ -7,8 +7,7 @@ function enabled() {
 }
 function pluginArgs(options) {
   if (!enabled()) return [];
-  const fuse = Boolean(options.embedMetadata && !options.subtitles && !options.embedChapters
-    && !options.sponsorblockRemove?.length && !options.splitLiveChunks && !options.postprocessorArgs);
+  const fuse = Boolean(!options.splitLiveChunks && !options.postprocessorArgs);
   return ['--plugin-dirs', 'default', '--plugin-dirs', PLUGIN_DIR, '--use-postprocessor', `NasOptimizer:fuse=${fuse};when=pre_process`];
 }
 function workingPaths(output, options) {

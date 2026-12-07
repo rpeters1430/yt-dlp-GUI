@@ -18,7 +18,8 @@ spec.loader.exec_module(module)
 
 from yt_dlp import YoutubeDL
 from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
-from yt_dlp.postprocessor.ffmpeg import FFmpegMergerPP, FFmpegMetadataPP, FFmpegSubtitlesConvertorPP, FFmpegVideoRemuxerPP
+from yt_dlp.postprocessor.ffmpeg import FFmpegEmbedSubtitlePP, FFmpegMergerPP, FFmpegMetadataPP, FFmpegSubtitlesConvertorPP, FFmpegVideoRemuxerPP
+from yt_dlp.postprocessor.modify_chapters import ModifyChaptersPP
 
 
 class OptimizerTests(unittest.TestCase):
@@ -38,14 +39,24 @@ class OptimizerTests(unittest.TestCase):
         with patch.object(metadata, 'run_ffmpeg_multiple_files', side_effect=AssertionError('duplicate rewrite')):
             metadata.run(info)
 
-    def test_no_fusion_with_chapters_or_custom_metadata_arguments(self):
-        for chapters, ppa in [([{'start_time': 0, 'end_time': 5, 'title': 'Chapter'}], {}), ([], {'metadata': ['-metadata', 'title=Custom']})]:
-            ydl = YoutubeDL({'quiet': True, 'postprocessor_args': ppa})
-            metadata = FFmpegMetadataPP(ydl, add_metadata=True, add_chapters=True, add_infojson=False)
-            ydl.add_post_processor(metadata)
-            module.NasOptimizerPP(ydl, fuse='true').run({})
-            info = {'ext': 'mp4', 'chapters': chapters}
-            self.assertFalse(module.can_fuse(ydl, info))
+    def test_no_fusion_with_custom_metadata_arguments_or_sponsorblock_cuts(self):
+        ydl = YoutubeDL({'quiet': True, 'postprocessor_args': {'metadata': ['-metadata', 'title=Custom']}})
+        metadata = FFmpegMetadataPP(ydl, add_metadata=True, add_chapters=True, add_infojson=False)
+        ydl.add_post_processor(metadata)
+        module.NasOptimizerPP(ydl, fuse='true').run({})
+        self.assertFalse(module.can_fuse(ydl, {'ext': 'mp4', 'chapters': []}))
+
+        ydl_cut = YoutubeDL({'quiet': True})
+        ydl_cut.add_post_processor(ModifyChaptersPP(ydl_cut, remove_sponsor_segments={'sponsor'}, sponsorblock_chapter_title='[SponsorBlock]: {category}'))
+        ydl_cut.add_post_processor(FFmpegMetadataPP(ydl_cut, add_metadata=True, add_chapters=True, add_infojson=False))
+        module.NasOptimizerPP(ydl_cut, fuse='true').run({})
+        cut_info = {
+            'ext': 'mp4',
+            'duration': 30,
+            'title': 'Cut video',
+            'sponsorblock_chapters': [{'start_time': 5, 'end_time': 10, 'title': 'Sponsor', 'category': 'sponsor', '_categories': [('sponsor', 5, 10, 'Sponsor')]}],
+        }
+        self.assertFalse(module.can_fuse_metadata(ydl_cut, cut_info))
 
     def test_real_ffmpeg_fusion_preserves_tags_codec_and_final_faststart(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -79,26 +90,100 @@ class OptimizerTests(unittest.TestCase):
             self.assertLess(atoms.index(b'moov'), atoms.index(b'mdat'), 'final MP4 retains fast-start')
 
 
-    def test_complex_metadata_retains_chapters_and_faststart_only_on_final_rewrite(self):
+    def test_merger_fuses_subtitles_chapters_and_metadata_in_one_pass(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = pathlib.Path(folder)
-            source, output = str(folder / 'video.mp4'), str(folder / 'final.mp4')
-            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=1', '-c:v', 'mpeg4', source], check=True)
+            video, audio, output = [str(folder / name) for name in ('video.mp4', 'audio.m4a', 'final.mp4')]
+            srt = folder / 'sub.en.srt'
+            srt.write_text('1\n00:00:00,000 --> 00:00:01,000\nHello world\n', encoding='utf-8')
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=1', '-c:v', 'mpeg4', video], check=True)
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'aac', audio], check=True)
             ydl = YoutubeDL({'quiet': True})
+            embed_sub = FFmpegEmbedSubtitlePP(ydl, already_have_subtitle=False)
+            modify_chapters = ModifyChaptersPP(ydl)
             metadata = FFmpegMetadataPP(ydl, add_metadata=True, add_chapters=True, add_infojson=False)
+            ydl.add_post_processor(embed_sub)
+            ydl.add_post_processor(modify_chapters)
             ydl.add_post_processor(metadata)
             module.NasOptimizerPP(ydl, fuse='true').run({})
-            info = {'filepath': output, 'ext': 'mp4', 'title': 'Chapter video',
-                    'chapters': [{'start_time': 0, 'end_time': 1, 'title': 'Preserved chapter'}],
-                    'requested_formats': [{'acodec': 'none', 'vcodec': 'mpeg4'}], '__files_to_merge': [source]}
+            info = {
+                'filepath': output,
+                'ext': 'mp4',
+                'title': 'Full fusion',
+                'chapters': [{'start_time': 0, 'end_time': 1, 'title': 'Intro'}],
+                'requested_subtitles': {'en': {'ext': 'srt', 'filepath': str(srt), 'name': 'English'}},
+                'requested_formats': [{'acodec': 'none', 'vcodec': 'mpeg4'}, {'acodec': 'aac', 'vcodec': 'none', 'protocol': 'https'}],
+                '__files_to_merge': [video, audio],
+            }
+            original = module.ORIGINAL_FFMPEG
+            with patch.object(module, 'ORIGINAL_FFMPEG', autospec=True, side_effect=original) as calls:
+                FFmpegMergerPP(ydl).run(info)
+                to_delete, info = embed_sub.run(info)
+                modify_chapters.run(info)
+                metadata.run(info)
+                self.assertEqual(calls.call_count, 1, 'merge, subtitles, and metadata must use one FFmpeg pass')
+            self.assertEqual(to_delete, [str(srt)])
+            probe = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-show_chapters', '-of', 'json', output]))
+            self.assertEqual(probe['format']['tags']['title'], 'Full fusion')
+            self.assertEqual(probe['chapters'][0]['tags']['title'], 'Intro')
+            self.assertEqual([s['codec_name'] for s in probe['streams'] if s['codec_type'] != 'data'], ['mpeg4', 'aac', 'mov_text'])
+            self.assertEqual(probe['streams'][2]['tags']['language'], 'eng')
+            final = pathlib.Path(output).read_bytes()
+            self.assertLess(final.index(b'moov'), final.index(b'mdat'), 'final faststart is preserved when no thumbnail follows')
+
+    def test_faststart_is_skipped_when_embed_thumbnail_follows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder)
+            video, audio, output = [str(folder / name) for name in ('video.mp4', 'audio.m4a', 'final.mp4')]
+            thumb = folder / 'thumb.jpg'
+            thumb.write_bytes(b'\xff\xd8\xff\xe0')
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=1', '-c:v', 'mpeg4', video], check=True)
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'aac', audio], check=True)
+            ydl = YoutubeDL({'quiet': True})
+            metadata = FFmpegMetadataPP(ydl, add_metadata=True, add_chapters=False, add_infojson=False)
+            ydl.add_post_processor(metadata)
+            ydl.add_post_processor(EmbedThumbnailPP(ydl))
+            module.NasOptimizerPP(ydl, fuse='true').run({})
+            info = {
+                'filepath': output,
+                'ext': 'mp4',
+                'title': 'Thumb video',
+                'thumbnails': [{'id': '0', 'filepath': str(thumb)}],
+                'requested_formats': [{'acodec': 'none', 'vcodec': 'mpeg4'}, {'acodec': 'aac', 'vcodec': 'none', 'protocol': 'https'}],
+                '__files_to_merge': [video, audio],
+            }
             FFmpegMergerPP(ydl).run(info)
-            intermediate = pathlib.Path(output).read_bytes()
-            self.assertGreater(intermediate.index(b'moov'), intermediate.index(b'mdat'), 'intermediate faststart is omitted')
             metadata.run(info)
             final = pathlib.Path(output).read_bytes()
-            self.assertLess(final.index(b'moov'), final.index(b'mdat'), 'final faststart is preserved')
-            probe = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_chapters', '-of', 'json', output]))
-            self.assertEqual(probe['chapters'][0]['tags']['title'], 'Preserved chapter')
+            self.assertGreater(final.index(b'moov'), final.index(b'mdat'), 'moov stays at end so mutagen does not shift mdat')
+
+    def test_single_file_embed_subtitles_fuses_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder)
+            video = folder / 'single.mp4'
+            srt = folder / 'single.en.srt'
+            srt.write_text('1\n00:00:00,000 --> 00:00:01,000\nHi\n', encoding='utf-8')
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=1', '-c:v', 'mpeg4', str(video)], check=True)
+            ydl = YoutubeDL({'quiet': True})
+            embed_sub = FFmpegEmbedSubtitlePP(ydl, already_have_subtitle=False)
+            metadata = FFmpegMetadataPP(ydl, add_metadata=True, add_chapters=False, add_infojson=False)
+            ydl.add_post_processor(embed_sub)
+            ydl.add_post_processor(metadata)
+            module.NasOptimizerPP(ydl, fuse='true').run({})
+            info = {
+                'filepath': str(video),
+                'ext': 'mp4',
+                'title': 'Single file',
+                'requested_subtitles': {'en': {'ext': 'srt', 'filepath': str(srt)}},
+            }
+            original = module.ORIGINAL_FFMPEG
+            with patch.object(module, 'ORIGINAL_FFMPEG', autospec=True, side_effect=original) as calls:
+                embed_sub.run(info)
+                metadata.run(info)
+                self.assertEqual(calls.call_count, 1, 'single-file subtitle embed and metadata must use one FFmpeg pass')
+            probe = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(video)]))
+            self.assertEqual(probe['format']['tags']['title'], 'Single file')
+            self.assertEqual([s['codec_name'] for s in probe['streams']], ['mpeg4', 'mov_text'])
 
 
     def embed_thumbnail(self, folder, make_image):
