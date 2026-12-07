@@ -1,5 +1,6 @@
 """Conservative NAS optimizations; uses the installed yt-dlp's own processing code."""
 import contextlib
+import copy
 import errno
 import shutil
 import tempfile
@@ -11,7 +12,7 @@ import threading
 import time
 
 from yt_dlp.postprocessor.common import PostProcessor
-from yt_dlp.utils import PostProcessingError, prepend_extension, replace_extension
+from yt_dlp.utils import ISO639Utils, PostProcessingError, prepend_extension, replace_extension
 from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
 from yt_dlp.postprocessor.ffmpeg import (
     FFmpegEmbedSubtitlePP, FFmpegMergerPP, FFmpegMetadataPP, FFmpegPostProcessor,
@@ -74,36 +75,148 @@ def processing_slot(stage):
             connection.close()
 
 
+def modify_chapters_will_cut(ydl, info):
+    processors = [pp for pp in ydl._pps.get('post_process', []) if isinstance(pp, ModifyChaptersPP)]
+    if not processors:
+        return False
+    for pp in processors:
+        chapters = copy.deepcopy(info.get('chapters')) or []
+        sponsor_chapters = copy.deepcopy(info.get('sponsorblock_chapters')) or []
+        if not chapters and not sponsor_chapters:
+            continue
+        temp_info = {**info, 'chapters': chapters, 'sponsorblock_chapters': sponsor_chapters}
+        pp._fixup_chapters(temp_info)
+        chapters, sponsor_chapters = pp._mark_chapters_to_remove(
+            temp_info.get('chapters') or [], temp_info.get('sponsorblock_chapters') or [])
+        if not chapters and not sponsor_chapters:
+            continue
+        if not chapters:
+            duration = info.get('duration')
+            if duration is None:
+                return True
+            chapters = [{'start_time': 0, 'end_time': duration, 'title': info.get('title')}]
+        _, cuts = pp._remove_marked_arrange_sponsors(chapters + sponsor_chapters)
+        if cuts:
+            return True
+    return False
+
+
 def can_fuse(ydl, info):
     state = getattr(ydl, '_nas_optimizer', {})
-    if not state.get('fuse') or info.get('ext') != 'mp4' or info.get('chapters'):
+    if not state.get('fuse') or info.get('ext') != 'mp4':
         return False
     if ydl.params.get('postprocessor_args'):
         return False
     processors = ydl._pps.get('post_process', [])
-    if any(pp.pp_key() in ('ModifyChapters', 'EmbedSubtitle', 'SplitChapters', 'VideoConvertor', 'VideoRemuxer') for pp in processors):
+    if any(pp.pp_key() in ('SplitChapters', 'VideoConvertor', 'VideoRemuxer') for pp in processors):
         return False
-    metadata = [pp for pp in processors if isinstance(pp, FFmpegMetadataPP)]
-    return len(metadata) == 1 and metadata[0]._add_metadata
+    return True
+
+
+def can_fuse_metadata(ydl, info):
+    if not can_fuse(ydl, info) or modify_chapters_will_cut(ydl, info):
+        return False
+    metadata = [pp for pp in ydl._pps.get('post_process', []) if isinstance(pp, FFmpegMetadataPP)]
+    return len(metadata) == 1 and (metadata[0]._add_metadata or (metadata[0]._add_chapters and bool(info.get('chapters'))))
+
+
+def collect_subtitle_fusion(ydl, info, start_input_index):
+    if not can_fuse(ydl, info):
+        return [], [], []
+    if not any(isinstance(pp, FFmpegEmbedSubtitlePP) for pp in ydl._pps.get('post_process', [])):
+        return [], [], []
+    ext = info.get('ext')
+    subtitles = info.get('requested_subtitles')
+    if not subtitles or ext not in FFmpegEmbedSubtitlePP.SUPPORTED_EXTS:
+        return [], [], []
+
+    extra_inputs, extra_opts, embedded_files = [], [], []
+    for sub_idx, (lang, sub_info) in enumerate(subtitles.items()):
+        filepath = sub_info.get('filepath', '')
+        if not filepath or not os.path.exists(filepath):
+            continue
+        sub_ext = sub_info.get('ext')
+        if sub_ext == 'json' or (ext == 'webm' and sub_ext != 'vtt'):
+            continue
+        input_idx = start_input_index + len(extra_inputs)
+        extra_inputs.append((filepath, []))
+        extra_opts.extend(['-map', f'{input_idx}:0'])
+        lang_code = ISO639Utils.short2long(lang) or lang
+        extra_opts.extend([f'-metadata:s:s:{sub_idx}', f'language={lang_code}'])
+        name = sub_info.get('name')
+        if name:
+            extra_opts.extend([
+                f'-metadata:s:s:{sub_idx}', f'handler_name={name}',
+                f'-metadata:s:s:{sub_idx}', f'title={name}',
+            ])
+        embedded_files.append(filepath)
+
+    if not extra_inputs:
+        return [], [], []
+    if ext in ('mp4', 'mov', 'm4a'):
+        extra_opts.extend(['-dn', '-ignore_unknown', '-c:s', 'mov_text'])
+    return extra_inputs, extra_opts, embedded_files
+
+
+def thumbnail_later(ydl, info):
+    if info.get('ext') not in ('mp4', 'm4a', 'm4v', 'mov'):
+        return False
+    if not any(isinstance(pp, EmbedThumbnailPP) for pp in ydl._pps.get('post_process', [])):
+        return False
+    return any(t.get('filepath') for t in (info.get('thumbnails') or []))
 
 
 def run_ffmpeg(self, inputs, outputs, **kwargs):
     if not hasattr(self._downloader, '_nas_optimizer'):
         return ORIGINAL_FFMPEG(self, inputs, outputs, **kwargs)
-    info = getattr(LOCAL, 'merge_info', None)
-    if info is not None and can_fuse(self._downloader, info):
+
+    merge_info = getattr(LOCAL, 'merge_info', None)
+    embed_sub_info = getattr(LOCAL, 'embed_sub_info', None)
+    metadata_info = getattr(LOCAL, 'metadata_info', None)
+    current_info = merge_info or embed_sub_info or metadata_info
+
+    fused_subs = []
+    fused_metadata = False
+    chapter_meta_file = None
+    extra_inputs = []
+    extra_opts = []
+
+    if merge_info is not None:
+        sub_inputs, sub_opts, fused_subs = collect_subtitle_fusion(
+            self._downloader, merge_info, len(inputs))
+        extra_inputs.extend(sub_inputs)
+        extra_opts.extend(sub_opts)
+
+    if (merge_info is not None or embed_sub_info is not None) and can_fuse_metadata(self._downloader, current_info):
         metadata = next(pp for pp in self._downloader._pps['post_process'] if isinstance(pp, FFmpegMetadataPP))
-        tags = list(itertools.chain.from_iterable(metadata._get_metadata_opts(info)))
-        # Only claim the step after FFmpeg succeeds. A failed merge must be retryable.
-        outputs = [(out, [*opts, *tags]) for out, opts in outputs]
-    else:
-        info = None
+        if metadata._add_chapters and current_info.get('chapters'):
+            metadata._fixup_chapters(current_info)
+            chapter_meta_file = replace_extension(outputs[0][0], 'meta')
+            list(metadata._get_chapter_opts(current_info['chapters'], chapter_meta_file))
+            meta_idx = len(inputs) + len(extra_inputs)
+            extra_inputs.append((chapter_meta_file, []))
+            extra_opts.extend(['-map_metadata', str(meta_idx)])
+        if metadata._add_metadata:
+            extra_opts.extend(itertools.chain.from_iterable(metadata._get_metadata_opts(current_info)))
+        fused_metadata = True
+
+    if extra_inputs:
+        inputs = [*inputs, *extra_inputs]
+    if extra_opts:
+        outputs = [(out, [*opts, *extra_opts]) for out, opts in outputs]
+
     # yt-dlp adds +faststart after output opts. Override it at its configuration
-    # boundary only for known intermediate MP4 stages followed by a metadata rewrite.
-    metadata_later = any(isinstance(pp, FFmpegMetadataPP) and pp._add_metadata
-                         for pp in self._downloader._pps.get('post_process', []))
-    skip_faststart = info is None and metadata_later and self.pp_key() in ('Merger', 'EmbedSubtitle', 'ModifyChapters') and all(
-        output and str(output).lower().endswith('.mp4') for output, _ in outputs)
+    # boundary for intermediate MP4 stages and when EmbedThumbnail runs later
+    # (mutagen shifts the entire mdat payload if moov is already at the front).
+    metadata_later = not fused_metadata and any(
+        isinstance(pp, FFmpegMetadataPP) and (pp._add_metadata or pp._add_chapters)
+        for pp in self._downloader._pps.get('post_process', []))
+    cuts_later = current_info is not None and modify_chapters_will_cut(self._downloader, current_info)
+    thumb_later = current_info is not None and thumbnail_later(self._downloader, current_info)
+    intermediate_mp4 = self.pp_key() in ('Merger', 'EmbedSubtitle', 'ModifyChapters') and (metadata_later or cuts_later)
+    skip_faststart = (intermediate_mp4 or thumb_later) and all(
+        output and str(output).lower().endswith(('.mp4', '.m4a', '.m4v', '.mov')) for output, _ in outputs)
+
     original_config = self._configuration_args
     had_override = '_configuration_args' in self.__dict__
     def configuration(executable, keys=None, *args, **kw):
@@ -120,8 +233,13 @@ def run_ffmpeg(self, inputs, outputs, **kwargs):
             self._configuration_args = original_config
         else:
             del self._configuration_args
-    if info is not None:
-        info['__nas_metadata_embedded'] = True
+        if chapter_meta_file:
+            with contextlib.suppress(OSError):
+                os.unlink(chapter_meta_file)
+    if fused_subs:
+        merge_info['__nas_subtitles_embedded'] = fused_subs
+    if fused_metadata:
+        current_info['__nas_metadata_embedded'] = True
     return result
 
 
@@ -196,11 +314,28 @@ def run_merger(self, info):
         LOCAL.merge_info = None
 
 
+def run_embed_subtitle(self, info):
+    embedded = info.pop('__nas_subtitles_embedded', None)
+    if embedded is not None:
+        emit('combined', 'EmbedSubtitle')
+        files_to_delete = [] if self._already_have_subtitle else embedded
+        return files_to_delete, info
+    LOCAL.embed_sub_info = info
+    try:
+        return ORIGINAL_SUBTITLES(self, info)
+    finally:
+        LOCAL.embed_sub_info = None
+
+
 def run_metadata(self, info):
     if info.pop('__nas_metadata_embedded', False):
         emit('combined', 'Metadata')
         return [], info
-    return ORIGINAL_METADATA(self, info)
+    LOCAL.metadata_info = info
+    try:
+        return ORIGINAL_METADATA(self, info)
+    finally:
+        LOCAL.metadata_info = None
 
 
 def is_known_image(path):
@@ -337,7 +472,7 @@ class NasOptimizerPP(PostProcessor):
             FFmpegMergerPP.run = run_merger
             FFmpegMetadataPP.run = optional_step('Metadata', run_metadata)
             EmbedThumbnailPP.run = optional_step('EmbedThumbnail', run_thumbnail)
-            FFmpegEmbedSubtitlePP.run = optional_step('EmbedSubtitle', ORIGINAL_SUBTITLES)
+            FFmpegEmbedSubtitlePP.run = optional_step('EmbedSubtitle', run_embed_subtitle)
             FFmpegSubtitlesConvertorPP.run = run_subtitle_conversion
             FFmpegVideoRemuxerPP.run = optional_step('VideoRemuxer', run_remux)
             ModifyChaptersPP.run = optional_step('ModifyChapters', ORIGINAL_CHAPTERS)

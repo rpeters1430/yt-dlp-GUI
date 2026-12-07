@@ -1546,7 +1546,8 @@ async function download(url, options = {}, onProgress, onLog) {
             waitingForProcessing = false;
             onLog && onLog(`[processing] ${name} ${event.event === 'failed' ? 'failed after' : 'finished in'} ${Number(event.seconds || 0).toFixed(1)}s`);
           } else if (event.event === 'combined') {
-            onLog && onLog('[processing] Metadata was embedded during the merge; skipped a separate full-file rewrite');
+            const what = event.stage === 'EmbedSubtitle' ? 'Subtitles were' : 'Metadata was';
+            onLog && onLog(`[processing] ${what} embedded during an earlier pass; skipped a separate full-file rewrite`);
           }
           continue;
         }
