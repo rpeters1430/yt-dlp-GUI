@@ -11,6 +11,7 @@ const StagingContext = createContext(null);
 
 let nextId = 1;
 const MAX_STEPS = 40;
+const ANALYZE_CONCURRENCY = 3;
 
 // Ties this tab's Analyze requests to the server's 'analyze:progress' events.
 function newAnalyzeId() {
@@ -75,11 +76,17 @@ export function StagingProvider({ children }) {
   const { subscribeAnalyzeProgress } = useDownloads();
   const [defaults, setDefaultsState] = useState(() => defaultDownloadOptions(getStoredDownloadDefaults() || {}));
   const [committing, setCommitting] = useState(false);
+  const pendingAnalyses = useRef([]);
+  const activeAnalyses = useRef(0);
   // The tray as of the last render, read by analyze/commit without re-creating them.
   const stagedRef = useRef(staged);
   useEffect(() => {
     stagedRef.current = staged;
   }, [staged]);
+
+  useEffect(() => () => {
+    pendingAnalyses.current = [];
+  }, []);
 
   // The saved live-chunk default from Settings applies unless the user already chose one here.
   useEffect(() => {
@@ -114,6 +121,38 @@ export function StagingProvider({ children }) {
     });
   }, []);
 
+  const drainAnalyses = useCallback(() => {
+    async function runWorker() {
+      activeAnalyses.current++;
+      try {
+        while (pendingAnalyses.current.length) {
+          const item = pendingAnalyses.current.shift();
+          update(item.id, { queuedForAnalysis: false });
+          try {
+            const info = await api.getInfo(item.url, item.analyzeId);
+            update(item.id, { loading: false, info });
+            if (!info.isPlaylist) {
+              api.checkDuplicates([{ url: item.url, id: info.id, extractor: info.extractor }])
+                .then(({ duplicates }) => {
+                  const dup = duplicates?.[item.url];
+                  if (dup) update(item.id, { dup });
+                })
+                .catch(() => {});
+            }
+          } catch (err) {
+            update(item.id, { loading: false, error: err.message || 'Could not analyze this link' });
+          }
+        }
+      } finally {
+        activeAnalyses.current--;
+      }
+    }
+
+    while (pendingAnalyses.current.length && activeAnalyses.current < ANALYZE_CONCURRENCY) {
+      void runWorker();
+    }
+  }, [update]);
+
   const analyze = useCallback((text) => {
     const known = new Set(stagedRef.current.map((it) => it.url));
     const fresh = [];
@@ -128,6 +167,7 @@ export function StagingProvider({ children }) {
         url,
         playlistUrl: fromPlaylist ? fromPlaylist.playlistUrl : null,
         loading: true,
+        queuedForAnalysis: true,
         analyzeId: newAnalyzeId(),
         steps: [],
         error: '',
@@ -143,29 +183,21 @@ export function StagingProvider({ children }) {
     stagedRef.current = [...stagedRef.current, ...fresh];
     setStaged((prev) => [...prev, ...fresh]);
 
-    for (const item of fresh) {
-      api.getInfo(item.url, item.analyzeId)
-        .then((info) => {
-          update(item.id, { loading: false, info });
-          if (info.isPlaylist) return;
-          api.checkDuplicates([{ url: item.url, id: info.id, extractor: info.extractor }])
-            .then(({ duplicates }) => {
-              const dup = duplicates?.[item.url];
-              if (dup) update(item.id, { dup });
-            })
-            .catch(() => {});
-        })
-        .catch((err) => update(item.id, { loading: false, error: err.message || 'Could not analyze this link' }));
-    }
+    pendingAnalyses.current.push(...fresh);
+    drainAnalyses();
     return fresh.length;
-  }, [update]);
+  }, [drainAnalyses]);
 
-  const remove = useCallback((id) => setStaged((prev) => {
-    const next = prev.filter((it) => it.id !== id);
-    stagedRef.current = next;
-    return next;
-  }), []);
+  const remove = useCallback((id) => {
+    pendingAnalyses.current = pendingAnalyses.current.filter((item) => item.id !== id);
+    setStaged((prev) => {
+      const next = prev.filter((it) => it.id !== id);
+      stagedRef.current = next;
+      return next;
+    });
+  }, []);
   const clear = useCallback(() => {
+    pendingAnalyses.current = [];
     stagedRef.current = [];
     setStaged([]);
   }, []);

@@ -15,7 +15,10 @@ function formatLine(item, opts) {
   const { info } = item;
   if (!info) return null;
   const type = (opts.container || 'mp4').toUpperCase();
-  if (info.isPlaylist) return `Playlist · ${info.videoCount || info.entries?.length || 0} videos · ${opts.audioOnly ? 'audio ' : ''}${type}`;
+  if (info.isPlaylist) {
+    const count = info.videoCount ?? info.entries?.length ?? 0;
+    return `Playlist · ${count}${info.videoCountIsLowerBound ? '+' : ''} videos · ${opts.audioOnly ? 'audio ' : ''}${type}`;
+  }
   if (info.liveStatus === 'is_upcoming') return info.offline ? 'Offline · records when they go live' : 'Scheduled · records when it starts';
   if (opts.audioOnly) return `Audio only · ${type}`;
   const best = bestHeight(info);
@@ -37,7 +40,7 @@ function StagedCard({ item, defaults, onOptions }) {
   return (
     <div className="staged-card">
       <Art src={info?.thumbnail} className="staged-art">
-        {loading && <AnalyzeArt steps={item.steps} />}
+        {loading && !item.queuedForAnalysis && <AnalyzeArt steps={item.steps} />}
         {isLive && <span className="badge badge-live">● LIVE</span>}
         {!isLive && info?.duration ? <span className="badge badge-duration">{formatDuration(info.duration)}</span> : null}
       </Art>
@@ -47,7 +50,9 @@ function StagedCard({ item, defaults, onOptions }) {
         {error ? (
           <div className="staged-format text-accent">Couldn&apos;t analyze: {error} · will try anyway</div>
         ) : loading ? (
-          <AnalyzeSteps steps={item.steps} />
+          item.queuedForAnalysis
+            ? <div className="staged-format muted">Waiting to analyze</div>
+            : <AnalyzeSteps steps={item.steps} />
         ) : (
           <div className="staged-format">{formatLine(item, opts)}{item.opts ? ' · custom options' : ''}</div>
         )}
