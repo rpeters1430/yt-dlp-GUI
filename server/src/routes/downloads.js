@@ -7,6 +7,7 @@ const { requireAuth } = require('../auth');
 
 const router = express.Router();
 router.use(requireAuth);
+const PLAYLIST_PREVIEW_SIZE = 50;
 
 // Search YouTube with yt-dlp's existing flat search extractor. Keep this bounded: searching
 // is a discovery tool, not an unbounded scraper, and results are annotated from local history.
@@ -47,24 +48,35 @@ router.post('/info', async (req, res) => {
   try {
     if (report) report({ source: 'app', message: 'Resolving link' });
     url = await ytdlp.resolveShareUrl(url);
-    let info = await ytdlp.getInfo(url, { flatPlaylist: true, resolveShare: false, reuseRecent: true, onProgress: report });
+    // Fetch one extra entry to tell whether a preview without a reported total was capped.
+    let playlistEnd = ytdlp.isPlaylistUrl(url) ? PLAYLIST_PREVIEW_SIZE + 1 : null;
+    let info = await ytdlp.getInfo(url, { flatPlaylist: true, playlistEnd, resolveShare: false, reuseRecent: true, onProgress: report });
+
+    // A flat probe already extracts ordinary videos fully. Only a bare reference needs
+    // another probe, whose result may itself be a playlist.
+    if (info._type === 'url' || info._type === 'url_transparent') {
+      playlistEnd = null;
+      info = await ytdlp.getInfo(info.url || url, { flatPlaylist: false, onProgress: report });
+    }
     const isPlaylist = info._type === 'playlist' || Array.isArray(info.entries);
 
     if (isPlaylist) {
-      const entries = (info.entries || []).slice(0, 50).map((entry, idx) => ({
+      const rawEntries = info.entries || [];
+      const entries = rawEntries.slice(0, PLAYLIST_PREVIEW_SIZE).flatMap((entry, idx) => entry ? [{
         index: idx + 1,
         id: entry.id,
         title: entry.title,
         url: entry.url || entry.webpage_url || (entry.id ? `https://www.youtube.com/watch?v=${entry.id}` : null),
         duration: entry.duration,
         thumbnail: entry.thumbnail || (entry.thumbnails && entry.thumbnails[0] ? entry.thumbnails[0].url : null),
-      }));
+      }] : []);
 
       return res.json({
         isPlaylist: true,
         title: info.title || 'Playlist',
         uploader: info.uploader || info.channel || null,
-        videoCount: info.playlist_count || (info.entries ? info.entries.length : entries.length),
+        videoCount: info.playlist_count ?? rawEntries.length,
+        videoCountIsLowerBound: info.playlist_count == null && playlistEnd !== null && rawEntries.length >= playlistEnd,
         thumbnail: info.thumbnail || (entries[0] ? entries[0].thumbnail : null),
         extractor: info.extractor || 'youtube:playlist',
         capabilities: siteProfiles.getCapabilities(info, url),
@@ -72,12 +84,6 @@ router.post('/info', async (req, res) => {
       });
     }
 
-    // --flat-playlist only flattens playlist entries, so a single-video result above is already
-    // the full extraction. Re-probing it when formats are empty (scheduled streams, image or
-    // text posts) just ran the same slow lookup twice; only a bare URL reference needs it.
-    if (info._type === 'url' || info._type === 'url_transparent') {
-      info = await ytdlp.getInfo(info.url || url, { flatPlaylist: false, onProgress: report });
-    }
     if (report) report({ source: 'app', message: 'Reading formats' });
 
     const heights = [...new Set((info.formats || []).map((f) => f.height).filter(Boolean))].sort((a, b) => b - a);

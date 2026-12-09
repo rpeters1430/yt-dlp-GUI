@@ -449,6 +449,8 @@ function getInfoResolved(url, { flatPlaylist = false, playlistStart = null, play
 
     console.log(`[ytdlp:info] Fetching metadata for ${url}`);
     const proc = spawnYtdlp(args, { detached: process.platform !== 'win32' });
+    proc.stdout.setEncoding('utf8');
+    proc.stderr.setEncoding('utf8');
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -468,7 +470,7 @@ function getInfoResolved(url, { flatPlaylist = false, playlistStart = null, play
       for (const line of lines) {
         if (!jsonStarted) {
           const trimmed = line.trim();
-          if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+          if (trimmed.startsWith('{')) {
             jsonStarted = true;
             stdout += line + '\n';
           } else {
@@ -483,14 +485,14 @@ function getInfoResolved(url, { flatPlaylist = false, playlistStart = null, play
       }
     };
     proc.stdout.on('data', (d) => {
-      if (onProgress) takeLines(String(d));
+      if (onProgress) takeLines(d);
       else stdout += d;
     });
     proc.stderr.on('data', (d) => (stderr += d));
     proc.on('close', (code) => {
       clearTimeout(timeout);
       if (onProgress && pending) {
-        if (jsonStarted || pending.trim().startsWith('{') || pending.trim().startsWith('[')) {
+        if (jsonStarted || pending.trim().startsWith('{')) {
           stdout += pending;
         }
         pending = '';

@@ -27,6 +27,21 @@ test.after(() => {
 const URL = 'https://www.youtube.com/watch?v=aaaaaaaaaaa';
 let jobSeq = 0;
 
+test('metadata probe streams bracketed status lines without including them in its JSON', async () => {
+  const metadata = { title: 'Video {title}', formats: [{ format_id: '18' }] };
+  process.env.FAKE_YTDLP = JSON.stringify({ steps: [
+    { out: '[youtube] Extracting URL: https://www.youtube.com/watch?v=aaaaaaaaaaa' },
+    { out: '[youtube] aaaaaaaaaaa: Reading response {details}' },
+    { raw: JSON.stringify(metadata) },
+  ] });
+  const progress = [];
+  assert.deepEqual(await ytdlp.getInfo(URL, { onProgress: (step) => progress.push(step) }), metadata);
+  assert.deepEqual(progress.map((step) => step.message), [
+    `Extracting URL: ${URL}`,
+    'Reading response {details}',
+  ]);
+});
+
 function run(scenario, options = {}) {
   process.env.FAKE_YTDLP = JSON.stringify(scenario);
   const progress = [];

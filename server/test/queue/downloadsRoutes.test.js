@@ -181,6 +181,23 @@ test('POST /info lists playlist entries', async (t) => {
   ]);
 });
 
+test('POST /info bounds YouTube playlist previews and skips missing entries', async (t) => {
+  const { q, call } = await startApp(t);
+  q.state.info = (_url, opts) => {
+    assert.equal(opts.playlistEnd, 51);
+    return {
+      _type: 'playlist',
+      entries: Array.from({ length: opts.playlistEnd }, (_, i) => i === 0 ? null : { title: `Video ${i}` }),
+    };
+  };
+  const { status, body } = await call('POST', '/info', { url: 'https://www.youtube.com/playlist?list=PL1' });
+  assert.equal(status, 200);
+  assert.equal(body.videoCount, 51);
+  assert.equal(body.videoCountIsLowerBound, true);
+  assert.equal(body.entries.length, 49);
+  assert.equal(body.entries[0].index, 2);
+});
+
 test('POST /info follows a bare URL reference with one full probe', async (t) => {
   const { q, call } = await startApp(t);
   const probes = [];
