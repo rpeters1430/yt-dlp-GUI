@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const queue = require('../services/queue');
+const history = require('../services/history');
 const ytdlp = require('../services/ytdlp');
 const siteProfiles = require('../services/siteProfiles');
 const { requireAuth } = require('../auth');
@@ -297,6 +298,21 @@ router.get('/:id/log', (req, res) => {
 
 router.post('/clear-failed', (req, res) => {
   res.json({ removed: queue.clearFailedJobs() });
+});
+
+// Clears History by status: failed and auto-deleted entries are removed, completed ones are
+// hidden (their files, Library entries and podcast episodes stay). olderThanDays 0 = all.
+router.post('/clear-history', (req, res) => {
+  const { statuses, olderThanDays } = req.body || {};
+  const list = Array.isArray(statuses) ? statuses : [];
+  if (list.length === 0 || list.some((s) => !history.CLEARABLE_STATUSES.includes(s))) {
+    return res.status(400).json({ error: `statuses must list any of: ${history.CLEARABLE_STATUSES.join(', ')}` });
+  }
+  const days = olderThanDays === undefined || olderThanDays === null || olderThanDays === '' ? 0 : Number(olderThanDays);
+  if (!Number.isInteger(days) || days < 0 || days > 3650) {
+    return res.status(400).json({ error: 'olderThanDays must be a whole number of days from 0 to 3650' });
+  }
+  res.json(history.clearHistory({ statuses: list, olderThanDays: days }));
 });
 
 router.post('/retry-failed', (req, res) => {

@@ -125,6 +125,9 @@ export const api = {
   testJellyfinConnection: (payload) => request('/cleanup/test-jellyfin', { method: 'POST', body: JSON.stringify(payload || {}) }),
   previewCleanup: () => request('/cleanup/preview', { method: 'POST' }),
   runCleanupNow: () => request('/cleanup/run', { method: 'POST' }),
+  getDatabaseStats: () => request('/cleanup/database'),
+  compactDatabase: () => request('/cleanup/compact', { method: 'POST' }),
+  clearHistory: (payload) => request('/downloads/clear-history', { method: 'POST', body: JSON.stringify(payload) }),
 
   // Jellyfin playlist sync — builds a playlist per watch out of its downloaded videos
   getJellyfinSyncSettings: () => request('/jellyfin/settings'),

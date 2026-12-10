@@ -275,12 +275,20 @@ function deleteDownloadFile(id, filepath, title, reason) {
   return true;
 }
 
-// Nightly SQLite maintenance: prunes old watch_runs (keeping the newest 100 per watch),
+// Nightly SQLite maintenance: applies the History clearing/log settings, prunes old watch_runs (keeping the newest 100 per watch),
 // removes expired connect-sqlite3 sessions, and runs PRAGMA optimize + WAL checkpoint when idle.
 function runDbMaintenance({ maxRunsPerWatch = 100, maxRunAgeDays = 30 } = {}) {
   let prunedRuns = 0;
   let expiredSessions = 0;
   let walCheckpointed = false;
+  let history = null;
+
+  // History clearing and old logs (Settings → History & database); off until configured.
+  try {
+    history = require('./history').runHistoryMaintenance();
+  } catch (err) {
+    console.error(`[cleanup] history maintenance failed: ${err.message}`);
+  }
 
   try {
     const daysParam = `-${Math.max(1, parseInt(maxRunAgeDays, 10) || 30)} days`;
@@ -326,7 +334,7 @@ function runDbMaintenance({ maxRunsPerWatch = 100, maxRunAgeDays = 30 } = {}) {
     console.error(`[cleanup] SQLite pragma maintenance failed: ${err.message}`);
   }
 
-  return { prunedRuns, expiredSessions, walCheckpointed };
+  return { prunedRuns, expiredSessions, walCheckpointed, history };
 }
 
 async function runCleanup() {
