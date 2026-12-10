@@ -91,7 +91,7 @@ async function syncWatchUnlocked(watchId, { config, context } = {}) {
     return { watchId, playlistName, added: 0, alreadyPresent: 0, missingFromLibrary: 0 };
   }
 
-  const isMusic = !!watch.is_music;
+  const isMusic = !!watch.is_music || !!watch.is_podcast;
   const { byBasename } = await ctx.getIndex(isMusic);
   const itemKeys = [];
   let missingFromLibrary = 0;

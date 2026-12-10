@@ -10,6 +10,10 @@ const BACKFILL = [
   { value: 50, label: 'Newest 50' },
   { value: 0, label: 'Only new' },
 ];
+const SAVE_AS = [
+  { value: 'default', label: 'Video (my defaults)' },
+  { value: 'podcast', label: 'Podcast (MP3 + feed)' },
+];
 const INTERVALS = [
   { value: 60, label: '1h' },
   { value: 360, label: '6h' },
@@ -24,6 +28,7 @@ export default function AddWatchDrawer({ open, onClose, onCreated, onAdvanced })
   const [url, setUrl] = useState('');
   const [backfill, setBackfill] = useState('all');
   const [checkEvery, setCheckEvery] = useState(360);
+  const [saveAs, setSaveAs] = useState('default');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -63,6 +68,8 @@ export default function AddWatchDrawer({ open, onClose, onCreated, onAdvanced })
         embedChapters: defaults.embedChapters,
         sponsorblock: defaults.sponsorblock,
         sponsorblockCategories: defaults.sponsorblock ? defaults.sponsorblockCategories : [],
+        // A podcast Watch saves tagged MP3s per show and gets an RSS feed (Settings → Podcasts).
+        ...(saveAs === 'podcast' ? { isPodcast: true, audioOnly: true, container: 'mp3' } : {}),
       });
       onCreated(created);
       setUrl('');
@@ -102,6 +109,10 @@ export default function AddWatchDrawer({ open, onClose, onCreated, onAdvanced })
           />
         </div>
         <div className="dl-options-group">
+          <span className="field-caption">Save as</span>
+          <Segmented className="seg-full" value={saveAs} onChange={setSaveAs} options={SAVE_AS} />
+        </div>
+        <div className="dl-options-group">
           <span className="field-caption">Videos already there</span>
           <Segmented className="seg-full" value={backfill} onChange={setBackfill} options={BACKFILL} />
         </div>
@@ -116,7 +127,9 @@ export default function AddWatchDrawer({ open, onClose, onCreated, onAdvanced })
           </div>
         </div>
         <p className="field-hint">
-          Quality, file type and filters use your download defaults. You can change them per watch later.
+          {saveAs === 'podcast'
+            ? 'Episodes are saved as tagged MP3s in downloads/Podcasts/<show>, ready for a Jellyfin or Plex music library, with a private feed for podcast apps in Settings → Podcasts.'
+            : 'Quality, file type and filters use your download defaults. You can change them per watch later.'}
         </p>
         {error && <div className="notice notice-danger">{error}</div>}
       </form>

@@ -138,6 +138,19 @@ export const api = {
   testPlexConnection: (payload) => request('/plex/test', { method: 'POST', body: JSON.stringify(payload || {}) }),
   refreshPlexLibrary: () => request('/plex/refresh', { method: 'POST' }),
   syncPlexPlaylists: () => request('/plex/sync', { method: 'POST' }),
+
+  // Trailers for Radarr movies and Sonarr series, saved where Jellyfin and Plex find them
+  getTrailerSettings: () => request('/trailers/settings'),
+  updateTrailerSettings: (payload) => request('/trailers/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  testTrailerSource: (payload) => request('/trailers/test', { method: 'POST', body: JSON.stringify(payload) }),
+  listTrailerItems: (source) => request(`/trailers/items?source=${encodeURIComponent(source)}`),
+  grabTrailers: (payload) => request('/trailers/grab', { method: 'POST', body: JSON.stringify(payload) }),
+  grabMissingTrailers: (source, limit) => request('/trailers/grab-missing', { method: 'POST', body: JSON.stringify({ source, limit }) }),
+
+  // Podcast Watches and their private RSS feeds
+  listPodcasts: () => request('/podcasts'),
+  updatePodcastSettings: (payload) => request('/podcasts/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  rotatePodcastToken: () => request('/podcasts/rotate-token', { method: 'POST' }),
   checkJellyfinAlbum: (artist, album) => request(`/jellyfin/music-check?artist=${encodeURIComponent(artist || '')}&album=${encodeURIComponent(album || '')}`),
   checkJellyfinMusicLibrary: (payload) => request('/jellyfin/music-library', { method: 'POST', body: JSON.stringify(payload) }),
 

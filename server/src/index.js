@@ -71,6 +71,7 @@ linkGrabberWatches.init(io);
 linkGrabberWatches.start();
 jellyfinSync.start();
 plexSync.start();
+require('./services/trailers').start();
 dependencyUpdater.start();
 require('./services/solverrProxy').start();
 // Reads per-site feature support (e.g. --live-from-start) from the installed yt-dlp.

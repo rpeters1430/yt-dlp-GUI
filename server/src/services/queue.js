@@ -744,7 +744,9 @@ async function runJob(job, signal) {
     // Music tracks get their own metadata/artwork handling below; the generic .nfo/poster
     // sidecar uses a Kodi <movie> schema and the raw YouTube thumbnail, which is meaningless
     // (and visually wrong) clutter next to a song file.
-    if (nfoInfo && result.filepath && isNfoEnabled() && !extraOptions.isMusicDownload) {
+    // Trailers sit next to a movie Radarr/Sonarr manage, where a .nfo or poster would replace
+    // the movie's own; podcast episodes are audio, and get show artwork below instead.
+    if (nfoInfo && result.filepath && isNfoEnabled() && !extraOptions.isMusicDownload && !extraOptions.isTrailer && !extraOptions.isPodcast) {
       const filesToTag = (result.splitParts && result.splitParts.length > 1) ? result.splitParts : [result.filepath];
       for (let i = 0; i < filesToTag.length; i++) {
         const targetPath = filesToTag[i];
@@ -756,6 +758,18 @@ async function runJob(job, signal) {
             }
           })
           .catch((e) => console.error(`[queue] [job:${job.id}] Failed to write .nfo/poster for ${targetPath}: ${e.message}`));
+      }
+    }
+
+    if (extraOptions.isPodcast && result.filepath) {
+      require('./podcasts').writeShowArtwork(job.watch_id, path.dirname(result.filepath))
+        .catch((e) => console.error(`[queue] [job:${job.id}] Podcast artwork failed: ${e.message}`));
+    }
+    if (extraOptions.isTrailer) {
+      try {
+        require('./trailers').trailerCompleted(job, result);
+      } catch (e) {
+        console.error(`[queue] [job:${job.id}] Trailer follow-up failed: ${e.message}`);
       }
     }
 

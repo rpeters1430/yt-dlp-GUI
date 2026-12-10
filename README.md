@@ -268,6 +268,18 @@ Each GitHub Actions image build checks official upstream releases for the latest
   - Per-channel Plex playlist synchronization.
   - User-scoped "Watched in Plex" status tracking for automated cleanup.
 
+### Radarr & Sonarr Trailers
+- **Library browser** (Settings → Trailers): lists every Radarr movie and Sonarr series with whether a trailer is already saved, filterable by Missing / In progress / Failed / Has trailer.
+- **Saved where media servers look**: `Movie (Year)-trailer.mp4` next to the movie file, and a `Trailers/` folder inside each show — Jellyfin and Plex show them as local trailers.
+- **Finds the right video**: uses the YouTube trailer Radarr already knows; series (and movies without one) are searched, preferring official trailers and skipping reactions and breakdowns. Paste a link to pick one by hand.
+- **Grab one, grab all missing, or nightly**: an optional nightly run queues trailers for newly added titles, a limited number per night.
+- **Path mappings** translate Radarr/Sonarr's folders to this app's mounts. See [docs/trailers-and-podcasts.md](docs/trailers-and-podcasts.md).
+
+### Podcasts
+- **Podcast Watches**: choose *Save as → Podcast* when adding a Watch; every episode is saved as a tagged MP3 (or M4A/Opus) in `Podcasts/<Show>/YYYY-MM-DD - Title.mp3`, with the channel picture as `cover.jpg`.
+- **Jellyfin & Plex**: add the podcast folder to a Music library; each show appears as one album (album/artist = show, genre = Podcast). Per-Watch playlist sync works for podcasts too.
+- **Private RSS feeds** for podcast apps (AntennaPod, Pocket Casts, Overcast, Apple Podcasts) in Settings → Podcasts, with streaming/seeking support and a token you can reset.
+
 ### Notifications
 - **Multi-Platform Webhooks**: Dispatches rich notifications to **Discord**, **Slack**, **Mattermost**, **Rocket.Chat**, **ntfy**, **Gotify**, or custom JSON webhooks (Home Assistant, n8n, Node-RED).
 - **Event Subscriptions**: Subscribe to download completions, download failures, Watch queue events, Watch check errors, or Thread Watch link discoveries.
@@ -305,6 +317,8 @@ services:
       - TZ=America/Los_Angeles
       - VIDEO_DIR=/videos
       - MUSIC_DIR=/music
+      # Optional: where podcast Watches save episodes (default: <downloads>/Podcasts)
+      # - PODCAST_DIR=/podcasts
       # Optional: NAS user/group permissions (check with `id`)
       # - PUID=1000
       # - PGID=100

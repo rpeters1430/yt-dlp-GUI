@@ -10,6 +10,8 @@ import PlexSettings from '../components/PlexSettings.jsx';
 import DownloadsSettings from '../components/settings/DownloadsSettings.jsx';
 import AppearanceSettings from '../components/settings/AppearanceSettings.jsx';
 import SharingSettings from '../components/settings/SharingSettings.jsx';
+import TrailerSettings from '../components/settings/TrailerSettings.jsx';
+import PodcastSettings from '../components/settings/PodcastSettings.jsx';
 
 const SECTIONS = [
   { id: 'downloads', label: 'Downloads', description: 'Defaults used when you analyze a link. You can still change them per download.' },
@@ -17,6 +19,8 @@ const SECTIONS = [
   { id: 'cookies', label: 'Cookies', description: 'Sign-in cookies for members-only, age-restricted or bot-checked videos.' },
   { id: 'tools', label: 'Tools', description: 'yt-dlp, FFmpeg, QuickJS and Deno versions and updates.' },
   { id: 'media', label: 'Media servers', description: 'Jellyfin and Plex playlists, library scans and .nfo metadata.' },
+  { id: 'trailers', label: 'Trailers', description: 'Trailers for your Radarr movies and Sonarr shows, saved for Jellyfin and Plex.' },
+  { id: 'podcasts', label: 'Podcasts', description: 'Podcast Watches: audio for Jellyfin/Plex and private RSS feeds for podcast apps.' },
   { id: 'autodelete', label: 'Auto-delete', description: 'Remove downloads once they have been watched.' },
   { id: 'notifications', label: 'Notifications', description: 'Get told when downloads finish or fail.' },
   { id: 'sharing', label: 'Sharing', description: 'Send videos from your browser to the download queue.' },
@@ -1076,6 +1080,10 @@ export default function Settings({ username, onLogout }) {
         )}
       </section>
           )}
+
+          {section === 'trailers' && <TrailerSettings />}
+
+          {section === 'podcasts' && <PodcastSettings />}
 
           {section === 'notifications' && <NotificationSettings />}
 

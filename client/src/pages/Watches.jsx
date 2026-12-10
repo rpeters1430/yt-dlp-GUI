@@ -482,7 +482,9 @@ function rulesLine(w) {
   if (w.reject_title) parts.push(`skips “${w.reject_title}”`);
   if (w.min_duration) parts.push(`longer than ${Math.round(w.min_duration / 60)} min`);
   if (w.max_duration) parts.push(`shorter than ${Math.round(w.max_duration / 60)} min`);
-  parts.push(w.audio_only
+  parts.push(w.is_podcast
+    ? `Podcast · ${(['mp3', 'm4a', 'opus'].includes(w.container) ? w.container : 'mp3').toUpperCase()} + RSS feed`
+    : w.audio_only
     ? `Audio only · ${(w.container || 'mp3').toUpperCase()}`
     : `${w.quality ? `${w.quality}p` : 'Best'} ${(w.container || 'mp4').toUpperCase()}`);
   if (w.sponsorblock) parts.push('SponsorBlock');
