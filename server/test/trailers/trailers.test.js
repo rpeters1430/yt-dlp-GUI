@@ -70,6 +70,11 @@ test('pickTrailer prefers the official trailer and skips reactions and long vide
   assert.equal(pick.url, 'u4');
   assert.equal(trailers.pickTrailer([{ url: 'u', title: 'Some vlog', duration: 100 }], { title: 'X' }), null);
   assert.equal(trailers.pickTrailer([{ url: 'u', title: 'X trailer reaction', duration: 100 }], { title: 'X' }), null);
+  assert.equal(
+    trailers.pickTrailer([{ url: 'u', title: 'Dune Official Trailer Reaction', duration: 100 }], { title: 'Dune' }),
+    null,
+    'a reaction is never picked, even as the only well-matching result',
+  );
 });
 
 test('trailer file names follow the movie file (Radarr) or go in Trailers/ (Sonarr)', (t) => {
@@ -206,4 +211,46 @@ test('trailer routes validate input, hide API keys and report connection errors'
   res = await call('POST', '/api/trailers/test', { source: 'sonarr' });
   assert.equal(res.status, 400);
   assert.match(res.body.error, /Set the Sonarr URL and API key/);
+});
+
+test('re-grabs and overlapping grabs never queue the same trailer twice', async (t) => {
+  const { db, trailers } = loadTrailers(t);
+  const media = tempDir(t);
+  fs.mkdirSync(path.join(media, 'Heat (1995)'));
+  fs.writeFileSync(path.join(media, 'Heat (1995)', 'Heat (1995)-trailer.mp4'), '');
+  fs.mkdirSync(path.join(media, 'Up (2009)'));
+  trailers.updateConfig({ radarr: { url: 'http://radarr:7878', apiKey: 'k' } });
+  fakeArr(trailers, {
+    movie: [
+      { id: 1, title: 'Heat', year: 1995, path: path.join(media, 'Heat (1995)'), hasFile: true, youTubeTrailerId: 'abcdefghijk' },
+      { id: 2, title: 'Up', year: 2009, path: path.join(media, 'Up (2009)'), hasFile: true },
+    ],
+  });
+  const queued = [];
+  trailers.deps.enqueue = (url, options) => {
+    queued.push({ url, options });
+    const id = `job-${queued.length}`;
+    db.prepare("INSERT INTO downloads (id, url, status) VALUES (?, ?, 'queued')").run(id, url);
+    return id;
+  };
+
+  // A forced re-grab is queued once; while it waits, the existing file doesn't hide it.
+  assert.equal((await trailers.grab('radarr', [1], { force: true })).queued, 1);
+  assert.equal(queued[0].options.optionsJson.forceOverwrites, true);
+  const second = await trailers.grab('radarr', [1], { force: true });
+  assert.equal(second.queued, 0);
+  assert.equal(second.results[0].reason, 'Already downloading');
+  assert.equal((await trailers.listItems('radarr')).items.find((i) => i.id === 1).status, 'queued');
+
+  // Two grabs overlapping during the YouTube search: only the first queues.
+  let release;
+  trailers.deps.search = () => new Promise((resolve) => { release = () => resolve([{ url: 'https://www.youtube.com/watch?v=up', title: 'Up Official Trailer', duration: 120 }]); });
+  const first = trailers.grab('radarr', [2]);
+  await new Promise((r) => setImmediate(r));
+  const overlapping = await trailers.grab('radarr', [2]);
+  release();
+  assert.equal((await first).queued, 1);
+  assert.equal(overlapping.queued, 0);
+  assert.equal(overlapping.results[0].reason, 'Already being grabbed');
+  assert.equal(queued.filter((q) => q.url.endsWith('=up')).length, 1);
 });

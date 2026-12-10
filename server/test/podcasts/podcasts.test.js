@@ -77,6 +77,8 @@ test('the feed lists episodes on disk, newest first, with enclosures and duratio
 
   const episodes = podcasts.listEpisodes(watchId);
   assert.deepEqual(episodes.map((e) => e.id), ['b', 'a']);
+  // The limit keeps the newest episodes that are on disk, by the dates the feed shows.
+  assert.deepEqual(podcasts.listEpisodes(watchId, 1).map((e) => e.id), ['b']);
   assert.equal(episodes[1].published.toISOString(), '2026-01-02T12:00:00.000Z', 'date taken from the file name');
 
   const xmlText = podcasts.buildFeedXml({ watch: podcasts.getPodcastWatch(watchId), episodes, baseUrl: 'https://pods.example', token: 'tok' });
@@ -119,7 +121,21 @@ test('feeds and episodes need the token; the signed-in UI lists feed paths', asy
   assert.equal(await ranged.text(), '2345');
 
   assert.equal((await call('GET', feedPath.replace(token, 'f'.repeat(48)))).status, 404);
-  assert.equal((await call('GET', `/api/podcasts/feed/${token}/${videoWatch}.xml`)).status, 404, 'video Watches have no feed');
+  const podcasts = require(path.join(SRC, 'services', 'podcasts'));
+  const videoToken = podcasts.feedToken(videoWatch);
+  assert.equal((await call('GET', `/api/podcasts/feed/${videoToken}/${videoWatch}.xml`)).status, 404, 'video Watches have no feed');
+  assert.equal((await call('GET', `/api/podcasts/feed/${videoToken}/${videoWatch}/v1.mp3`)).status, 404, 'nor reachable episodes');
+
+  // One show's link doesn't open another show by changing the Watch ID.
+  const otherShow = addPodcastWatch(db, { name: 'Other Show' });
+  const otherFile = path.join(dir, '2026-05-07 - Other [o1].mp3');
+  fs.writeFileSync(otherFile, 'other');
+  addEpisode(db, { id: 'o1', watchId: otherShow, filepath: otherFile, title: 'Other' });
+  assert.equal((await fetch(`${base}/api/podcasts/feed/${token}/${otherShow}.xml`)).status, 404);
+  assert.equal((await fetch(`${base}/api/podcasts/feed/${token}/${otherShow}/o1.mp3`)).status, 404);
+  const otherPath = (await call('GET', '/api/podcasts')).body.podcasts.find((p) => p.name === 'Other Show').feedPath;
+  assert.notEqual(otherPath.split('/')[4], token, 'each show has its own token');
+  assert.equal((await fetch(base + otherPath)).status, 200);
   assert.equal((await call('GET', `/api/podcasts/feed/${token}/${watchId}/v1.mp3`)).status, 404, 'other Watches’ files are out of reach');
   const episode = await call('GET', `/api/podcasts/feed/${token}/${watchId}/e1.mp3`);
   assert.equal(episode.status, 200);

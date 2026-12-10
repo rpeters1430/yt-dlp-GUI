@@ -126,8 +126,8 @@ export default function PodcastSettings() {
             </div>
           </form>
           <span className="muted small">
-            Anyone with a feed link can listen to that show&apos;s episodes, without signing in. If a link leaks,
-            reset them all.
+            Each show has its own link. Anyone with it can listen to that show&apos;s episodes without signing in,
+            but it doesn&apos;t open any other show. If a link leaks, reset them all.
           </span>
 
           {message && <div className="alert alert-success"><CheckCircle2 size={15} />{message}</div>}

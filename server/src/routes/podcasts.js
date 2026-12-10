@@ -26,8 +26,8 @@ function requestBaseUrl(req) {
   return `${req.protocol}://${req.get('host')}`;
 }
 
-function authorizeToken(req, res) {
-  if (podcasts.tokenMatches(req.params.token)) return true;
+function authorizeToken(req, res, watchId) {
+  if (podcasts.tokenMatches(req.params.token, watchId)) return true;
   res.locals.authFailed = true;
   res.status(404).type('text/plain').send('Not found');
   return false;
@@ -35,8 +35,8 @@ function authorizeToken(req, res) {
 
 // GET /api/podcasts/feed/:token/:watchId.xml — the RSS feed of one podcast Watch.
 router.get('/feed/:token/:feed', tokenLimiter, (req, res) => {
-  if (!authorizeToken(req, res)) return;
   const m = /^(\d+)\.xml$/.exec(req.params.feed);
+  if (!authorizeToken(req, res, m ? m[1] : null)) return;
   const watch = m ? podcasts.getPodcastWatch(Number(m[1])) : null;
   if (!watch) return res.status(404).type('text/plain').send('Not found');
   const xml = podcasts.buildFeedXml({
@@ -52,7 +52,7 @@ router.get('/feed/:token/:feed', tokenLimiter, (req, res) => {
 // GET /api/podcasts/feed/:token/:watchId/:downloadId.mp3 — one episode, with Range support so
 // apps can stream and seek. Only files of that podcast Watch are reachable this way.
 router.get('/feed/:token/:watchId/:episode', tokenLimiter, (req, res) => {
-  if (!authorizeToken(req, res)) return;
+  if (!authorizeToken(req, res, req.params.watchId)) return;
   const watch = /^\d+$/.test(req.params.watchId) ? podcasts.getPodcastWatch(Number(req.params.watchId)) : null;
   const downloadId = String(req.params.episode).replace(/\.[a-z0-9]{1,5}$/i, '');
   const row = watch ? db.prepare(`
@@ -70,7 +70,6 @@ router.get('/feed/:token/:watchId/:episode', tokenLimiter, (req, res) => {
 
 // Everything below is for the signed-in UI.
 router.get('/', requireAuth, (req, res) => {
-  const token = podcasts.getFeedToken();
   res.json({
     publicUrl: podcasts.getPublicBaseUrl(),
     podcasts: podcasts.listPodcastWatches().map((w) => ({
@@ -80,7 +79,7 @@ router.get('/', requireAuth, (req, res) => {
       url: w.url,
       enabled: !!w.enabled,
       episodeCount: w.episode_count,
-      feedPath: podcasts.feedPath(token, w.id),
+      feedPath: podcasts.feedPath(podcasts.feedToken(w.id), w.id),
     })),
   });
 });

@@ -18,6 +18,9 @@ const TRAILER_FILE_RE = /(?:^|[-_. ])trailer\.(mkv|mp4|m4v|webm|avi|mov|ts)$/i;
 const TRAILER_DIR_RE = /^trailers?$/i;
 const QUALITIES = ['2160', '1440', '1080', '720', '480'];
 const ACTIVE_STATUSES = ['queued', 'downloading'];
+// Titles whose grab is between its status check and its enqueue (the YouTube search awaits in
+// between), so two overlapping grabs can't both queue the same trailer.
+const inFlight = new Set();
 
 // Swappable for tests: the network, yt-dlp search and the download queue.
 const deps = {
@@ -230,22 +233,28 @@ async function fetchLibrary(source) {
   return list.map((entry) => normalizeEntry(source, entry, mappings));
 }
 
+const TRAILER_ROW_SELECT = `
+  SELECT t.arr_id, t.download_id, t.video_url, t.last_error, t.updated_at,
+    d.status AS download_status, d.error AS download_error, d.percent, d.filepath
+  FROM arr_trailers t LEFT JOIN downloads d ON d.id = t.download_id
+  WHERE t.source = ?`;
+
+function trailerRow(source, arrId) {
+  return db.prepare(`${TRAILER_ROW_SELECT} AND t.arr_id = ?`).get(source, arrId) || null;
+}
+
 function trailerRows(source) {
-  const rows = db.prepare(`
-    SELECT t.arr_id, t.download_id, t.video_url, t.last_error, t.updated_at,
-      d.status AS download_status, d.error AS download_error, d.percent, d.filepath
-    FROM arr_trailers t LEFT JOIN downloads d ON d.id = t.download_id
-    WHERE t.source = ?
-  `).all(source);
+  const rows = db.prepare(TRAILER_ROW_SELECT).all(source);
   return new Map(rows.map((r) => [r.arr_id, r]));
 }
 
 // has_trailer | queued | downloading | failed | missing | no_folder
 function itemStatus(item, row) {
   if (!item.localPath || !dirExists(item.localPath)) return { status: 'no_folder', trailer: null };
+  // Checked before an existing trailer, so a re-grab in progress isn't queued a second time.
+  if (row && ACTIVE_STATUSES.includes(row.download_status)) return { status: row.download_status, trailer: null };
   const trailer = findExistingTrailer(item.localPath);
   if (trailer) return { status: 'has_trailer', trailer };
-  if (row && ACTIVE_STATUSES.includes(row.download_status)) return { status: row.download_status, trailer: null };
   if (row && (row.download_status === 'failed' || (!row.download_id && row.last_error))) {
     return { status: 'failed', trailer: null, error: row.download_error || row.last_error };
   }
@@ -288,10 +297,11 @@ function pickTrailer(results, { title, year } = {}) {
     if (wanted && name.includes(wanted)) score += 4;
     if (/\bofficial\b/.test(name)) score += 2;
     if (year && name.includes(String(year))) score += 1;
-    if (/\b(reaction|reacts?|review|breakdown|explained|fan made|fanmade|concept|parody|recap)\b/.test(name)) score -= 6;
+    // Never a trailer, however well the rest of the title matches.
+    if (/\b(reaction|reacts?|review|breakdown|explained|fan made|fanmade|concept|parody|recap)\b/.test(name)) continue;
     if (!best || score > best.score) best = { ...r, score };
   }
-  return best && best.score >= 0 ? best : null;
+  return best;
 }
 
 async function findTrailerUrl(source, item) {
@@ -334,61 +344,68 @@ async function grab(source, ids, { force = false, videoUrl = null, priority = 10
   if (videoUrl && !/^https?:\/\//i.test(videoUrl)) throw new Error('Trailer link must be an http(s) URL');
 
   const items = (library || await fetchLibrary(source)).filter((i) => wanted.has(i.id));
-  const rows = trailerRows(source);
   const quality = getConfig().quality;
   const results = [];
   for (const item of items) {
-    const row = rows.get(item.id);
-    const state = itemStatus(item, row);
-    if (state.status === 'no_folder') {
-      const error = `Folder not found here: ${item.localPath || item.remotePath || 'no path'} (add a path mapping, or wait until ${SOURCE_LABELS[source]} has imported it)`;
-      recordAttempt(source, item, { error });
-      results.push({ id: item.id, title: item.title, result: 'skipped', reason: error });
+    const key = `${source}:${item.id}`;
+    if (inFlight.has(key)) {
+      results.push({ id: item.id, title: item.title, result: 'skipped', reason: 'Already being grabbed' });
       continue;
     }
-    if (ACTIVE_STATUSES.includes(state.status)) {
-      results.push({ id: item.id, title: item.title, result: 'skipped', reason: 'Already downloading' });
-      continue;
-    }
-    if (state.status === 'has_trailer' && !force) {
-      results.push({ id: item.id, title: item.title, result: 'skipped', reason: `Already has ${state.trailer}` });
-      continue;
-    }
-    let url = videoUrl;
+    inFlight.add(key);
     try {
-      if (!url) url = await findTrailerUrl(source, item);
-    } catch (err) {
-      recordAttempt(source, item, { error: `Trailer search failed: ${err.message}` });
-      results.push({ id: item.id, title: item.title, result: 'failed', reason: err.message });
-      continue;
+      results.push(await grabOne(source, item, { force, videoUrl, priority, quality }));
+    } finally {
+      inFlight.delete(key);
     }
-    if (!url) {
-      const error = 'No trailer found on YouTube — paste a link to grab one by hand';
-      recordAttempt(source, item, { error });
-      results.push({ id: item.id, title: item.title, result: 'failed', reason: error });
-      continue;
-    }
-    const downloadId = deps.enqueue(url, {
-      quality,
-      container: 'mp4',
-      priority,
-      optionsJson: {
-        outputTemplate: trailerOutputTemplate(source, item),
-        isTrailer: true,
-        trailerSource: source,
-        trailerArrId: item.id,
-        embedMetadata: false,
-        embedThumbnail: false,
-        ...(force ? { forceOverwrites: true } : {}),
-      },
-    });
-    recordAttempt(source, item, { downloadId, videoUrl: url });
-    results.push({ id: item.id, title: item.title, result: 'queued', downloadId, videoUrl: url });
   }
   for (const id of wanted) {
     if (!items.some((i) => i.id === id)) results.push({ id, result: 'skipped', reason: `Not found in ${SOURCE_LABELS[source]}` });
   }
   return { results, queued: results.filter((r) => r.result === 'queued').length };
+}
+
+async function grabOne(source, item, { force, videoUrl, priority, quality }) {
+  const skip = (reason) => ({ id: item.id, title: item.title, result: 'skipped', reason });
+  const fail = (reason) => ({ id: item.id, title: item.title, result: 'failed', reason });
+  // Read now rather than from a list taken before earlier titles' searches ran.
+  const state = itemStatus(item, trailerRow(source, item.id));
+  if (state.status === 'no_folder') {
+    const error = `Folder not found here: ${item.localPath || item.remotePath || 'no path'} (add a path mapping, or wait until ${SOURCE_LABELS[source]} has imported it)`;
+    recordAttempt(source, item, { error });
+    return skip(error);
+  }
+  if (ACTIVE_STATUSES.includes(state.status)) return skip('Already downloading');
+  if (state.status === 'has_trailer' && !force) return skip(`Already has ${state.trailer}`);
+
+  let url = videoUrl;
+  try {
+    if (!url) url = await findTrailerUrl(source, item);
+  } catch (err) {
+    recordAttempt(source, item, { error: `Trailer search failed: ${err.message}` });
+    return fail(err.message);
+  }
+  if (!url) {
+    const error = 'No trailer found on YouTube — paste a link to grab one by hand';
+    recordAttempt(source, item, { error });
+    return fail(error);
+  }
+  const downloadId = deps.enqueue(url, {
+    quality,
+    container: 'mp4',
+    priority,
+    optionsJson: {
+      outputTemplate: trailerOutputTemplate(source, item),
+      isTrailer: true,
+      trailerSource: source,
+      trailerArrId: item.id,
+      embedMetadata: false,
+      embedThumbnail: false,
+      ...(force ? { forceOverwrites: true } : {}),
+    },
+  });
+  recordAttempt(source, item, { downloadId, videoUrl: url });
+  return { id: item.id, title: item.title, result: 'queued', downloadId, videoUrl: url };
 }
 
 // Every title with a file on disk and no trailer yet, up to `limit` per call.

@@ -22,28 +22,31 @@ function setSetting(key, value) {
   `).run(key, value);
 }
 
-// Created the first time a feed URL is asked for, so a fresh install has no guessable default.
-function getFeedToken() {
-  let token = getSetting('podcast_feed_token');
-  if (!token) {
-    token = crypto.randomBytes(24).toString('hex');
-    setSetting('podcast_feed_token', token);
+// A secret created the first time a feed URL is asked for, so a fresh install has no guessable
+// default. Each show's token is derived from it, so a feed link only opens that one show:
+// changing the Watch ID in a shared link doesn't reach the others.
+function getFeedSecret() {
+  let secret = getSetting('podcast_feed_token');
+  if (!secret) {
+    secret = crypto.randomBytes(24).toString('hex');
+    setSetting('podcast_feed_token', secret);
   }
-  return token;
+  return secret;
+}
+
+function feedToken(watchId) {
+  return crypto.createHmac('sha256', getFeedSecret()).update(`podcast-feed:${Number(watchId)}`).digest('hex').slice(0, 48);
 }
 
 // Every subscribed app stops updating until it is given the new feed URL.
 function rotateFeedToken() {
-  const token = crypto.randomBytes(24).toString('hex');
-  setSetting('podcast_feed_token', token);
-  return token;
+  setSetting('podcast_feed_token', crypto.randomBytes(24).toString('hex'));
 }
 
-function tokenMatches(candidate) {
-  const expected = getSetting('podcast_feed_token');
-  if (!expected || typeof candidate !== 'string') return false;
+function tokenMatches(candidate, watchId) {
+  if (!getSetting('podcast_feed_token') || typeof candidate !== 'string' || !/^\d+$/.test(String(watchId))) return false;
   const a = Buffer.from(candidate);
-  const b = Buffer.from(expected);
+  const b = Buffer.from(feedToken(watchId));
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
@@ -110,9 +113,7 @@ function listEpisodes(watchId, limit = FEED_EPISODE_LIMIT) {
       i.published_at, i.duration
     FROM downloads d LEFT JOIN watch_items i ON i.id = d.watch_item_id
     WHERE d.watch_id = ? AND d.status = 'completed' AND d.filepath IS NOT NULL
-    ORDER BY COALESCE(i.published_at, d.created_at) DESC
-    LIMIT ?
-  `).all(watchId, limit);
+  `).all(watchId);
   const episodes = [];
   for (const row of rows) {
     const size = fileSize(row.filepath);
@@ -121,7 +122,9 @@ function listEpisodes(watchId, limit = FEED_EPISODE_LIMIT) {
   }
   // Ordered by the date the feed shows, which for episodes the Watch never dated comes from
   // the file name rather than the download time SQL could sort by.
-  return episodes.sort((a, b) => b.published - a.published);
+  // The limit applies last, so deleted files and late-downloaded backfills don't push the newest
+  // episodes out.
+  return episodes.sort((a, b) => b.published - a.published).slice(0, limit);
 }
 
 // The upload date when the Watch saw it, else the "YYYY-MM-DD - " filename prefix, else
@@ -232,7 +235,7 @@ async function writeShowArtwork(watchId, showDir, { fetchImpl = fetch } = {}) {
 
 module.exports = {
   FEED_EPISODE_LIMIT,
-  getFeedToken,
+  feedToken,
   rotateFeedToken,
   tokenMatches,
   normalizeBaseUrl,

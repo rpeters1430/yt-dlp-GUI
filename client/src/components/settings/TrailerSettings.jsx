@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clapperboard, CheckCircle2, AlertCircle, RefreshCw, Link2, Download } from 'lucide-react';
 import { api } from '../../api.js';
 
@@ -67,20 +67,30 @@ export default function TrailerSettings() {
   const current = SOURCES.find((s) => s.id === source);
   const connected = !!(settings && settings[source]?.url && settings[source]?.apiKeyConfigured);
 
+  // Each load (and each switch between Radarr and Sonarr) gets a number; a response that
+  // arrives after a newer one started is dropped, so a slow Radarr listing can't replace the
+  // Sonarr one and have its movie IDs grabbed as series.
+  const loadSeq = useRef(0);
   const loadLibrary = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLibraryLoading(true);
     setLibraryError('');
     try {
-      setLibrary(await api.listTrailerItems(source));
+      const result = await api.listTrailerItems(source);
+      if (seq === loadSeq.current) setLibrary({ ...result, source });
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setLibrary(null);
       setLibraryError(err.message);
     } finally {
-      setLibraryLoading(false);
+      if (seq === loadSeq.current) setLibraryLoading(false);
     }
   }, [source]);
 
   useEffect(() => {
+    loadSeq.current += 1;
+    setLibraryLoading(false);
+    setLibraryError('');
     setLibrary(null);
     setShown(PAGE_SIZE);
     setLinkFor(null);
@@ -136,6 +146,7 @@ export default function TrailerSettings() {
   }
 
   async function grab(ids, opts = {}) {
+    if (library?.source !== source) return;
     setMessage('');
     setError('');
     setRowBusy(ids.length === 1 ? ids[0] : 'bulk');

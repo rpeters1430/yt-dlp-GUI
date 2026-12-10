@@ -99,9 +99,10 @@ URL in any podcast app (AntennaPod, Pocket Casts, Overcast, Apple Podcasts: *Add
 URL*). The feed has the newest 300 episodes still on disk, with durations, dates and artwork;
 episodes stream with seeking (HTTP range requests).
 
-- Podcast apps can't sign in, so feed and episode URLs carry a random token instead. Anyone with
-  a link can listen to that show, and nothing else: the token only reaches podcast Watches'
-  episodes. **Reset feed links** invalidates every link handed out. Wrong tokens are
+- Podcast apps can't sign in, so feed and episode URLs carry a token instead. Each show has its
+  own token, derived from a server secret: anyone with a show's link can listen to that show
+  without signing in, but changing the Watch ID in the link doesn't open any other show or file.
+  **Reset feed links** changes the secret and invalidates every link handed out. Wrong tokens are
   rate-limited.
 - Feeds are marked `itunes:block` so directories don't list them.
 - Set **Public address** when podcast apps reach the app at a different address than your
