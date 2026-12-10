@@ -268,6 +268,9 @@ ensureColumn('watch_seen_ids', 'title', 'TEXT');
 ensureColumn('watch_seen_ids', 'created_at', "TEXT DEFAULT (datetime('now'))");
 
 ensureColumn('downloads', 'watch_item_id', 'INTEGER');
+// Completed downloads cleared from History stay in the table, hidden, because the Library,
+// media-server sync, podcast feeds and auto-delete all still read them (services/history.js).
+ensureColumn('downloads', 'history_hidden', 'INTEGER DEFAULT 0');
 
 // Which YouTube channel tabs a watch follows (see services/watch/tabs.js), and which of them
 // already have their existing videos recorded as baseline. NULL baselined_tabs on a watch

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Shield, ShieldOff, X } from 'lucide-react';
+import { Shield, ShieldOff, Trash2, X } from 'lucide-react';
 import { api } from '../api.js';
 import Art from '../components/Art.jsx';
 import JobLog from '../components/JobLog.jsx';
@@ -74,6 +74,8 @@ export default function History() {
   const [deleteDiskFile, setDeleteDiskFile] = useState(false);
   const [reload, setReload] = useState(0);
   const [retryingAll, setRetryingAll] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
+  const [clearChoice, setClearChoice] = useState({ failed: true, deleted: true, completed: false, olderThanDays: '' });
   const { failedCount } = useDownloads();
   const toast = useToast();
 
@@ -169,6 +171,25 @@ export default function History() {
     }
   }
 
+  async function handleClearHistory() {
+    const statuses = ['completed', 'failed', 'deleted'].filter((s) => clearChoice[s]);
+    setClearOpen(false);
+    if (statuses.length === 0) return;
+    try {
+      const { removed, hidden } = await api.clearHistory({ statuses, olderThanDays: Math.max(0, parseInt(clearChoice.olderThanDays, 10) || 0) });
+      const parts = [];
+      if (removed) parts.push(`removed ${removed}`);
+      if (hidden) parts.push(`cleared ${hidden} completed`);
+      toast(parts.length ? `History: ${parts.join(', ')}` : 'Nothing matching to clear');
+      setExpandedId(null);
+      setReload((n) => n + 1);
+    } catch (err) {
+      toast(err.message || 'Clearing history failed', { error: true });
+    }
+  }
+
+  const clearCount = ['completed', 'failed', 'deleted'].filter((s) => clearChoice[s]).length;
+
   const displayedJobs = jobs;
 
   return (
@@ -200,6 +221,9 @@ export default function History() {
             </button>
           ))}
         </div>
+        <button type="button" className="btn-ghost btn-sm" onClick={() => setClearOpen(true)} title="Clear old entries from History">
+          <Trash2 size={14} /> Clear history
+        </button>
         {statusFilter === 'failed' && total > 0 && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {failureStats.unavailable > 0 && failureCategory === 'all' && (
@@ -335,6 +359,46 @@ export default function History() {
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={clearOpen}
+        title="Clear history"
+        message="Choose what to clear. Downloaded files are never deleted."
+        confirmLabel={clearCount ? 'Clear' : 'Nothing selected'}
+        onCancel={() => setClearOpen(false)}
+        onConfirm={handleClearHistory}
+      >
+        <div className="clear-history-options">
+          <label>
+            <input type="checkbox" checked={clearChoice.failed} onChange={(e) => setClearChoice((c) => ({ ...c, failed: e.target.checked }))} />
+            <span>Failed downloads <span className="muted">(removed, so they can&apos;t be retried from here)</span></span>
+          </label>
+          <label>
+            <input type="checkbox" checked={clearChoice.deleted} onChange={(e) => setClearChoice((c) => ({ ...c, deleted: e.target.checked }))} />
+            <span>Auto-deleted entries <span className="muted">(their files are already gone)</span></span>
+          </label>
+          <label>
+            <input type="checkbox" checked={clearChoice.completed} onChange={(e) => setClearChoice((c) => ({ ...c, completed: e.target.checked }))} />
+            <span>Completed downloads <span className="muted">(hidden from History; files, Library and podcast feeds stay)</span></span>
+          </label>
+          <span className="inline-field">
+            <span>Only entries older than</span>
+            <input
+              type="number"
+              min="0"
+              max="3650"
+              placeholder="any"
+              value={clearChoice.olderThanDays}
+              onChange={(e) => setClearChoice((c) => ({ ...c, olderThanDays: e.target.value }))}
+              aria-label="Only entries older than this many days"
+            />
+            <span>days</span>
+          </span>
+          <span className="muted small">
+            Make this automatic in <Link to="/settings?section=history">Settings → History &amp; database</Link>.
+          </span>
+        </div>
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={!!pendingDelete}

@@ -1511,3 +1511,38 @@ button.more-by-item:hover:not(:disabled) { background: none; filter: brightness(
 .podcast-feed-list img { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; flex: none; }
 .podcast-feed-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .podcast-feed-info code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+
+/* Settings → History & database */
+.db-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+.db-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.db-stats strong { font-size: 1.1rem; }
+.inline-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.clear-history-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 0.88rem;
+}
+.clear-history-options label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.clear-history-options .inline-field input { width: 80px; }

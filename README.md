@@ -257,6 +257,7 @@ Each GitHub Actions image build checks official upstream releases for the latest
 - **Disk Free-Space Guard**: Halts new Watch queueing and triggers emergency cleanup when disk space drops below a configurable threshold.
 - **Exemption Protection**: Protect favorite videos from deletion, exempt specific Watches, or enforce "always keep newest $N$" rules.
 - **Scheduled Dry-Runs**: Nightly automated runs with instant dry-run preview and manual "Run Now" execution.
+- **History & Database** (Settings → History & database): clear History older than $N$ days and drop old yt-dlp logs every night, or use **Clear history** on the History page. Failed and auto-deleted entries are removed; completed ones are only hidden, so files, the Library and podcast feeds are untouched. **Compact database now** hands freed space back to the disk (SQLite `VACUUM`, refused while anything is downloading). Both nightly rules are off until you set them.
 
 ### Media Server Integration (Jellyfin & Plex)
 - **Jellyfin**:

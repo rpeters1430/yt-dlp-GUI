@@ -170,7 +170,7 @@ function listJobs({ limit, activeOnly = false } = {}) {
   const active = db.prepare(`SELECT ${cols} FROM downloads WHERE status IN ${ACTIVE_STATUSES_SQL}`).all();
   if (activeOnly) return active.sort(byNewest);
   const finished = db.prepare(`
-    SELECT ${cols} FROM downloads WHERE status NOT IN ${ACTIVE_STATUSES_SQL}
+    SELECT ${cols} FROM downloads WHERE status NOT IN ${ACTIVE_STATUSES_SQL} AND coalesce(history_hidden, 0) = 0
     ORDER BY created_at DESC, rowid DESC LIMIT ?
   `).all(clampLimit(limit, DEFAULT_LIST_LIMIT));
   return active.concat(finished).sort(byNewest);
@@ -182,7 +182,8 @@ function byNewest(a, b) {
 
 // Paged, filtered view of the whole history for the History page.
 function searchJobs({ status, q, limit, offset, category = 'all' } = {}) {
-  const where = [];
+  // Entries cleared from History (services/history.js) stay out of every view of it.
+  const where = ['coalesce(history_hidden, 0) = 0'];
   const params = [];
   if (status && status !== 'all') {
     where.push('status = ?');
@@ -854,7 +855,9 @@ async function runJob(job, signal) {
 
 // Broadcasts a job row (and the status counts) after another module changed it directly.
 function announceJob(id) {
-  emit(getJobSummary(id));
+  const job = getJobSummary(id);
+  // A row cleared from History (e.g. later auto-deleted) mustn't pop back into clients' lists.
+  if (job && !job.history_hidden) emit(job);
   emitCounts();
 }
 
@@ -974,6 +977,14 @@ function clearFailedJobs() {
   return ids.length;
 }
 
+// Sends every client the job list and counts again, after a bulk change (e.g. clearing
+// history) that would otherwise take one event per row.
+function announceList() {
+  if (!io) return;
+  io.emit('jobs:init', listJobs());
+  emitCounts();
+}
+
 function getActiveCount() {
   return activeCount;
 }
@@ -981,6 +992,6 @@ function getActiveCount() {
 module.exports = {
   init, enqueue, createQueuedJob, startQueuedJobs, setWatchItemListener, listJobs, searchJobs, getStatusCounts,
   getJobLog, getJob, getJobSummary, listColumns, announceJob, stopJob, removeJob, retryJob, retryFailedJobs,
-  clearFailedJobs, findCompletedDuplicates, getActiveCount, getMaxConcurrent, processNext, MAX_CONCURRENT_LIMIT,
+  clearFailedJobs, announceList, findCompletedDuplicates, getActiveCount, getMaxConcurrent, processNext, MAX_CONCURRENT_LIMIT,
   measureDownloadSize, hasSidecarPoster, isQueuePaused, pauseQueue, resumeQueue, prioritizeJob, broadcast,
 };
