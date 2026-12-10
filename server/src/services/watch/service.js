@@ -1,5 +1,5 @@
 const fs = require('fs');
-const { resolveMusicDir } = require('../ytdlpPaths');
+const { resolveMusicDir, resolvePodcastDir } = require('../ytdlpPaths');
 const { evaluateEntry, watchConfigError } = require('./filters');
 const { scanToBoundary, normalizeEntries, HARD_SCAN_LIMIT, FULL_BACKFILL_LIMIT } = require('./discovery');
 const {
@@ -44,6 +44,18 @@ function extractThumbnail(info) {
   return info.thumbnail || null;
 }
 
+// The show name a podcast Watch files episodes under: its folder name and the album/artist tag
+// Plex and Jellyfin group episodes by. Fixed per Watch (not per video) so a channel rename or
+// a video with a different uploader never splits the show in two.
+function podcastName(watch) {
+  const raw = String(watch.name || watch.channel_name || `Podcast ${watch.id}`);
+  // eslint-disable-next-line no-control-regex
+  const clean = raw.replace(/[/\\:*?"<>|\0-\x1f]+/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s]+|[.\s]+$/g, '').trim();
+  return (clean || `Podcast ${watch.id}`).slice(0, 120);
+}
+
+const PODCAST_CONTAINERS = ['mp3', 'm4a', 'opus'];
+
 // Queue options for a download triggered by this watch.
 function buildDownloadOptions(watch) {
   const sponsorblockCategories = watch.sponsorblock
@@ -62,6 +74,32 @@ function buildDownloadOptions(watch) {
   }
 
   const chunkMins = watch.split_live_chunks ? (parseInt(watch.live_chunk_mins, 10) || 0) : 0;
+
+  if (watch.is_podcast && !watch.is_music) {
+    // {Podcasts}/{Show}/{date} - {title} [{id}].mp3 — a Music library in Plex or Jellyfin
+    // shows the folder as one album, and the date prefix keeps episodes in order on disk.
+    const show = podcastName(watch);
+    const dir = resolvePodcastDir(watch.podcast_folder).replace(/%/g, '%%');
+    return {
+      formatSelector: null,
+      audioOnly: true,
+      quality: null,
+      container: PODCAST_CONTAINERS.includes(watch.container) ? watch.container : 'mp3',
+      subtitles: false,
+      subLangs: null,
+      watchId: watch.id,
+      liveChunkMins: 0,
+      optionsJson: {
+        embedThumbnail: true,
+        embedMetadata: true,
+        embedChapters: false,
+        sponsorblockRemove: sponsorblockCategories,
+        outputTemplate: `${dir}/${show.replace(/%/g, '%%')}/%(upload_date>%Y-%m-%d - |)s%(title).150B [%(id)s].%(ext)s`,
+        metadataFields: { album: show, album_artist: show, artist: show, genre: 'Podcast' },
+        isPodcast: true,
+      },
+    };
+  }
 
   return {
     formatSelector: watch.format_selector,
@@ -418,4 +456,5 @@ function createWatchService({ repository, ytdlp, queue, notify = null, emitWatch
   };
 }
 
-module.exports = { createWatchService, buildDownloadOptions, extractThumbnail, normalizeBackfill, videoState };
+module.exports = {
+  createWatchService, podcastName, buildDownloadOptions, extractThumbnail, normalizeBackfill, videoState };

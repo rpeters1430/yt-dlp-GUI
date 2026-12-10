@@ -261,6 +261,9 @@ ensureColumn('watches', 'output_template', 'TEXT');
 ensureColumn('watches', 'split_live_chunks', 'INTEGER DEFAULT 0');
 ensureColumn('watches', 'live_chunk_mins', 'INTEGER DEFAULT 0');
 ensureColumn('downloads', 'protected', 'INTEGER DEFAULT 0');
+// Podcast Watches save audio into a per-show folder and publish an RSS feed (routes/podcasts.js).
+ensureColumn('watches', 'is_podcast', 'INTEGER DEFAULT 0');
+ensureColumn('watches', 'podcast_folder', 'TEXT');
 ensureColumn('watch_seen_ids', 'title', 'TEXT');
 ensureColumn('watch_seen_ids', 'created_at', "TEXT DEFAULT (datetime('now'))");
 
@@ -378,6 +381,21 @@ function migrateSeenIds() {
   })();
 }
 migrateSeenIds();
+
+// Trailers grabbed for Radarr movies / Sonarr series (services/trailers.js): which download
+// made the trailer and why the last attempt failed. Whether a trailer exists is read from disk.
+db.exec(`
+CREATE TABLE IF NOT EXISTS arr_trailers (
+  source TEXT NOT NULL CHECK (source IN ('radarr', 'sonarr')),
+  arr_id INTEGER NOT NULL,
+  title TEXT,
+  download_id TEXT,
+  video_url TEXT,
+  last_error TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (source, arr_id)
+);
+`);
 
 // The session store used to be `better-sqlite3-session-store`, which created a `sessions`
 // table with (sid, sess, expire) columns. The current store (connect-sqlite3) expects

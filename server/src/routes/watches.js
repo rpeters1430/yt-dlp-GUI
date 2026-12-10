@@ -47,6 +47,19 @@ function outputTemplateError(value) {
   return normalized ? outputTemplate.validateTemplate(normalized) : null;
 }
 
+// Blank means the default podcast folder (PODCAST_DIR, else downloads/Podcasts).
+function normalizePodcastFolder(value) {
+  return typeof value === 'string' && value.trim() ? value.trim().replace(/[\\/]+$/, '') || null : null;
+}
+
+function podcastFolderError(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') return 'Podcast folder must be text';
+  if (value.length > 300 || /[\0\r\n]/.test(value)) return 'Podcast folder is not a valid path';
+  if (value.split(/[\\/]/).some((segment) => segment.trim() === '..')) return 'Podcast folder must not contain ".." segments';
+  return null;
+}
+
 // `database` and `requireAuthMiddleware` are injectable so tests can mount the router without a session.
 function createWatchesRouter({
   repository, watchService, checkAllWatches, database = db, ytdlp = defaultYtdlp, requireAuthMiddleware = requireAuth,
@@ -189,6 +202,8 @@ function createWatchesRouter({
       contentTypes,
       splitLiveChunks,
       liveChunkDuration,
+      isPodcast,
+      podcastFolder,
     } = req.body || {};
 
     if (!url || typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
@@ -205,6 +220,8 @@ function createWatchesRouter({
 
     const templateError = outputTemplateError(outputTemplate);
     if (templateError) return res.status(400).json({ error: templateError });
+    const folderError = podcastFolderError(podcastFolder);
+    if (folderError) return res.status(400).json({ error: folderError });
     const contentTypesError = tabs.validateContentTypes(contentTypes);
     if (contentTypesError) return res.status(400).json({ error: contentTypesError });
     // Only channel URLs have tabs; a new channel watch follows regular videos unless told otherwise.
@@ -230,14 +247,14 @@ function createWatchesRouter({
         embed_metadata, embed_chapters, sponsorblock, sponsorblock_categories,
         match_title, reject_title, min_duration, max_duration,
         download_limit, max_scan_entries, thumbnail, channel_name, cleanup_exempt, output_template, content_types,
-        split_live_chunks, live_chunk_mins, enabled
+        split_live_chunks, live_chunk_mins, is_podcast, podcast_folder, enabled
       ) VALUES (
         ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?,
         ?, ?, ?, ?,
         ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, 1
+        ?, ?, ?, ?, 1
       )
     `).run(
       url,
@@ -266,7 +283,9 @@ function createWatchesRouter({
       normalizeTemplate(outputTemplate),
       storedContentTypes,
       splitLiveChunks ? 1 : 0,
-      splitLiveChunks ? (parseInt(liveChunkDuration, 10) || 0) : 0
+      splitLiveChunks ? (parseInt(liveChunkDuration, 10) || 0) : 0,
+      isPodcast ? 1 : 0,
+      normalizePodcastFolder(podcastFolder)
     );
 
     const watch = repository.getWatch(Number(result.lastInsertRowid));
@@ -309,10 +328,14 @@ function createWatchesRouter({
       contentTypes,
       splitLiveChunks,
       liveChunkDuration,
+      isPodcast,
+      podcastFolder,
     } = req.body || {};
 
     const templateError = outputTemplateError(outputTemplate);
     if (templateError) return res.status(400).json({ error: templateError });
+    const folderError = podcastFolderError(podcastFolder);
+    if (folderError) return res.status(400).json({ error: folderError });
     const contentTypesError = tabs.validateContentTypes(contentTypes);
     if (contentTypesError) return res.status(400).json({ error: contentTypesError });
     const nextContentTypes = contentTypes !== undefined && contentTypes !== null && tabs.channelRoot(watch.url)
@@ -382,7 +405,9 @@ function createWatchesRouter({
         content_types = ?,
         baselined_tabs = ?,
         split_live_chunks = ?,
-        live_chunk_mins = ?
+        live_chunk_mins = ?,
+        is_podcast = ?,
+        podcast_folder = ?
       WHERE id = ?
     `).run(
       name !== undefined ? (name || null) : watch.name,
@@ -411,6 +436,8 @@ function createWatchesRouter({
       nextBaselinedTabs,
       nextSplitLive,
       nextChunkMins,
+      isPodcast !== undefined ? (isPodcast ? 1 : 0) : (watch.is_podcast || 0),
+      podcastFolder !== undefined ? normalizePodcastFolder(podcastFolder) : watch.podcast_folder,
       watch.id
     );
 

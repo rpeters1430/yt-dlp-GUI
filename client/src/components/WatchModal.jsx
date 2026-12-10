@@ -17,6 +17,8 @@ import {
   ShieldCheck,
   Zap,
   Scissors,
+  Mic,
+  Rss,
 } from 'lucide-react';
 import { api } from '../api.js';
 
@@ -65,6 +67,9 @@ const CHECK_INTERVAL_OPTIONS = [
   { value: 720, label: 'Every 12 hours' },
   { value: 1440, label: 'Every 24 hours' },
 ];
+
+const AUDIO_CONTAINERS = ['opus', 'mp3', 'm4a', 'flac'];
+const PODCAST_CONTAINERS = ['mp3', 'm4a', 'opus'];
 
 const QUALITY_OPTIONS = [
   { value: '', label: 'Best Available' },
@@ -117,6 +122,8 @@ export default function WatchModal({
 
   // Quality & Format
   const [audioOnly, setAudioOnly] = useState(false);
+  const [isPodcast, setIsPodcast] = useState(false);
+  const [podcastFolder, setPodcastFolder] = useState('');
   const [quality, setQuality] = useState('');
   const [container, setContainer] = useState('mp4');
   const [subtitles, setSubtitles] = useState(false);
@@ -180,6 +187,8 @@ export default function WatchModal({
       setCheckIntervalMins(watch.check_interval_mins || 30);
       setEnabled(watch.enabled !== 0);
       setAudioOnly(!!watch.audio_only);
+      setIsPodcast(!!watch.is_podcast);
+      setPodcastFolder(watch.podcast_folder || '');
       setQuality(watch.quality || '');
       setContainer(watch.container || 'mp4');
       setSubtitles(!!watch.subtitles);
@@ -213,6 +222,8 @@ export default function WatchModal({
       setEnabled(true);
       setBackfillCount(initialBackfill);
       setAudioOnly(false);
+      setIsPodcast(false);
+      setPodcastFolder('');
       setQuality('');
       setContainer('mp4');
       setSubtitles(false);
@@ -329,9 +340,11 @@ export default function WatchModal({
       name: name.trim() || (inspectData?.title || null),
       checkIntervalMins: Number(checkIntervalMins) || 30,
       enabled: !!enabled,
-      audioOnly: !!audioOnly,
+      audioOnly: !!audioOnly || isPodcast,
+      isPodcast,
+      podcastFolder: isPodcast ? podcastFolder.trim() : undefined,
       quality: quality || null,
-      container: container || (audioOnly ? 'mp3' : 'mp4'),
+      container: container || (audioOnly || isPodcast ? 'mp3' : 'mp4'),
       subtitles: !!subtitles,
       subLangs: subtitles ? (subLangs || 'en.*') : null,
       embedThumbnail: !!embedThumbnail,
@@ -644,23 +657,56 @@ export default function WatchModal({
                   <div className="segmented">
                     <button
                       type="button"
-                      className={!audioOnly ? 'active' : ''}
-                      onClick={() => setAudioOnly(false)}
+                      className={!audioOnly && !isPodcast ? 'active' : ''}
+                      onClick={() => { setAudioOnly(false); setIsPodcast(false); setContainer('mp4'); }}
                     >
                       <Film size={13} /> Video &amp; Audio
                     </button>
                     <button
                       type="button"
-                      className={audioOnly ? 'active' : ''}
-                      onClick={() => setAudioOnly(true)}
+                      className={audioOnly && !isPodcast ? 'active' : ''}
+                      onClick={() => { setAudioOnly(true); setIsPodcast(false); if (!AUDIO_CONTAINERS.includes(container)) setContainer('mp3'); }}
                     >
                       <Music size={13} /> Audio Only
+                    </button>
+                    <button
+                      type="button"
+                      className={isPodcast ? 'active' : ''}
+                      onClick={() => { setIsPodcast(true); setAudioOnly(true); if (!PODCAST_CONTAINERS.includes(container)) setContainer('mp3'); }}
+                    >
+                      <Mic size={13} /> Podcast
                     </button>
                   </div>
                 </div>
 
+                {isPodcast && (
+                  <div className="watch-podcast-panel">
+                    <p className="muted small" style={{ margin: 0 }}>
+                      <Rss size={13} style={{ verticalAlign: '-2px' }} /> Each episode is saved as tagged audio in
+                      {' '}<code>{(podcastFolder.trim() || 'Podcasts')}/{name.trim() || inspectData?.title || 'Show name'}/</code>,
+                      named <code>YYYY-MM-DD - Title.mp3</code>, with the channel picture as cover art. Add the
+                      podcast folder to a <strong>Music</strong> library in Jellyfin or Plex, where every show
+                      appears as one album. You also get a private RSS feed for podcast apps under
+                      {' '}<em>Settings → Podcasts</em>.
+                    </p>
+                    <label className="field-label" htmlFor="watch-podcast-folder" style={{ display: 'block', margin: '10px 0 6px' }}>
+                      Podcast folder (optional)
+                    </label>
+                    <input
+                      id="watch-podcast-folder"
+                      className="mono-input"
+                      value={podcastFolder}
+                      onChange={(e) => setPodcastFolder(e.target.value)}
+                      placeholder="Podcasts (inside the downloads folder, or PODCAST_DIR)"
+                      spellCheck={false}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                    />
+                  </div>
+                )}
+
                 <div className="watch-fields-row">
-                  {!audioOnly && (
+                  {!audioOnly && !isPodcast && (
                     <div>
                       <label className="field-label" style={{ display: 'block', marginBottom: 6 }}>
                         Max Video Resolution
@@ -680,7 +726,13 @@ export default function WatchModal({
                       File Container
                     </label>
                     <select value={container} onChange={(e) => setContainer(e.target.value)}>
-                      {!audioOnly ? (
+                      {isPodcast ? (
+                        <>
+                          <option value="mp3">MP3 (Plays everywhere — recommended)</option>
+                          <option value="m4a">M4A (AAC)</option>
+                          <option value="opus">Opus (Smallest files)</option>
+                        </>
+                      ) : !audioOnly ? (
                         <>
                           <option value="mp4">MP4 (Default, widest compatibility)</option>
                           <option value="mkv">MKV (Matroska)</option>
@@ -698,6 +750,7 @@ export default function WatchModal({
                   </div>
                 </div>
 
+                {!isPodcast && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <label className="field-label" style={{ fontWeight: 700 }}>
                     Embeddings &amp; Enrichment
@@ -727,7 +780,9 @@ export default function WatchModal({
                     Embed video chapters (if available)
                   </label>
                 </div>
+                )}
 
+                {!isPodcast && (
                 <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
                   <label className="checkbox-label" style={{ marginBottom: 8, fontWeight: 600 }}>
                     <input
@@ -751,6 +806,7 @@ export default function WatchModal({
                     </div>
                   )}
                 </div>
+                )}
 
                 <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
                   <label className="checkbox-label" style={{ marginBottom: 8, fontWeight: 600 }}>
@@ -777,6 +833,7 @@ export default function WatchModal({
                   )}
                 </div>
 
+                {!isPodcast && (
                 <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
                   <label className="field-label" htmlFor="watch-output-template" style={{ display: 'block', marginBottom: 6 }}>
                     Filename template (optional)
@@ -803,7 +860,9 @@ export default function WatchModal({
                     </div>
                   )}
                 </div>
+                )}
 
+                {!isPodcast && (
                 <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
                   <label className="checkbox-label" style={{ marginBottom: 8, fontWeight: 600 }}>
                     <input
@@ -843,6 +902,7 @@ export default function WatchModal({
                     </div>
                   )}
                 </div>
+                )}
               </div>
             )}
 

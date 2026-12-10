@@ -55,7 +55,7 @@ async function syncWatch(watchId, { config, libraryCache = null } = {}) {
   }
 
   const userId = await jellyfin.resolveUserId(cfg.url, cfg.apiKey, cfg.userId);
-  const isMusic = !!watch.is_music;
+  const isMusic = !!watch.is_music || !!watch.is_podcast;
   // One sync-all run reads the library once per user/kind instead of once per watch.
   const cacheKey = `${userId}:${isMusic}`;
   if (libraryCache && !libraryCache.has(cacheKey)) {

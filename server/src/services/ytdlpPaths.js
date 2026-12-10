@@ -33,6 +33,15 @@ function resolveMusicDir(folder) {
   return path.isAbsolute(value) ? value : path.join(DOWNLOAD_DIR, value);
 }
 
+// Absolute folder for podcast Watches, laid out the same way as resolveMusicDir: blank means
+// PODCAST_DIR when set, else DOWNLOAD_DIR/Podcasts; other relative folders sit under DOWNLOAD_DIR.
+const PODCAST_DIR = process.env.PODCAST_DIR || '';
+function resolvePodcastDir(folder) {
+  const value = folder ? String(folder).trim() : '';
+  if (!value) return PODCAST_DIR || path.join(DOWNLOAD_DIR, 'Podcasts');
+  return path.isAbsolute(value) ? value : path.join(DOWNLOAD_DIR, value);
+}
+
 // QuickJS-ng's CLI binary, `qjs`: the copy installed by the in-app updater if there is one,
 // else whatever is on PATH (the image's baseline in /usr/local/bin).
 function getQuickjsBin() {
@@ -113,6 +122,6 @@ function getFfmpegBin() {
 
 module.exports = {
   YTDLP_BIN, DOWNLOAD_DIR, VIDEO_DIR, MUSIC_DIR, CONFIG_DIR, COOKIES_FILE, CRAWLER_COOKIES_FILE, YTDLP_CACHE_DIR, CUSTOM_BIN_DIR,
-  FFMPEG_BUILD_MARKER, resolveMusicDir, getQuickjsBin, getFfmpegDir, getFfmpegBin,
+  FFMPEG_BUILD_MARKER, resolveMusicDir, resolvePodcastDir, getQuickjsBin, getFfmpegDir, getFfmpegBin,
   findOnPath, getJsRuntimes, jsRuntimeArgs,
 };

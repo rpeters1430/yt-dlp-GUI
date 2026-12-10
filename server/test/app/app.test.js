@@ -1,57 +1,11 @@
 // The real app from src/app.js (session, auth and every router), as index.js wires it.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { openFreshDb } = require('../helpers/queueHarness');
 
-const SRC = path.join(__dirname, '..', '..', 'src');
-// Generated per run rather than written out, so no credential-looking literals live in the repo.
-const ADMIN_PASSWORD = crypto.randomBytes(12).toString('hex');
-
-async function startApp(t, appOptions = {}) {
-  const { db } = openFreshDb(t);
-  const auth = require(path.join(SRC, 'auth'));
-  const savedPassword = process.env.ADMIN_PASSWORD;
-  process.env.ADMIN_PASSWORD = ADMIN_PASSWORD;
-  const log = console.log;
-  console.log = () => {};
-  try {
-    auth.ensureBootstrapAdmin();
-  } finally {
-    console.log = log;
-    if (savedPassword === undefined) delete process.env.ADMIN_PASSWORD;
-    else process.env.ADMIN_PASSWORD = savedPassword;
-  }
-  const { createRepository } = require(path.join(SRC, 'services', 'watch', 'repository'));
-  const { createApp } = require(path.join(SRC, 'app'));
-  const { app } = createApp({
-    watchRepository: createRepository(db),
-    watchService: {},
-    checkAllWatches: async () => {},
-    ...appOptions,
-  });
-  const server = await new Promise((resolve) => { const srv = app.listen(0, () => resolve(srv)); });
-  t.after(() => server.close());
-  const base = `http://127.0.0.1:${server.address().port}`;
-  let cookie = '';
-  async function call(method, p, body) {
-    const res = await fetch(base + p, {
-      method,
-      headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const setCookie = res.headers.get('set-cookie');
-    if (setCookie) cookie = setCookie.split(';')[0];
-    const text = await res.text();
-    let json = null;
-    try { json = JSON.parse(text); } catch (_) {}
-    return { status: res.status, body: json, headers: res.headers };
-  }
-  return { db, call };
-}
+const { startApp, ADMIN_PASSWORD } = require('../helpers/appHarness');
 
 // One read-only endpoint per router; together they cover every /api mount point.
 const READ_ENDPOINTS = [
@@ -60,7 +14,7 @@ const READ_ENDPOINTS = [
   '/api/cleanup/settings', '/api/jellyfin/settings', '/api/plex/settings', '/api/music/settings',
   '/api/music/watches', '/api/sites/guide', '/api/library', '/api/notifications/settings',
   '/api/lidarr/settings', '/api/linkgrabber/settings', '/api/linkgrabber/crawls', '/api/linkgrabber/watches',
-  '/api/release-notes',
+  '/api/release-notes', '/api/podcasts', '/api/trailers/settings',
 ];
 
 test('health answers without a session and is not cached', async (t) => {
@@ -107,6 +61,8 @@ test('every API router refuses requests without a session', async (t) => {
     ['PUT', '/api/settings/cookies'], ['POST', '/api/settings/ytdlp/update'], ['POST', '/api/cleanup/run'],
     ['DELETE', '/api/library/x/file'], ['POST', '/api/twitch/download'], ['POST', '/api/music/download'],
     ['POST', '/api/watches'], ['POST', '/api/notifications/test'], ['POST', '/api/auth/change-password'],
+    ['POST', '/api/trailers/grab'], ['PUT', '/api/trailers/settings'], ['POST', '/api/podcasts/rotate-token'],
+    ['PUT', '/api/podcasts/settings'],
   ]) {
     assert.equal((await call(method, p, {})).status, 401, `${method} ${p}`);
   }

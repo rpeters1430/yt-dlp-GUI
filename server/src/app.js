@@ -79,6 +79,8 @@ const libraryRoutes = require('./routes/library');
 const notificationsRoutes = require('./routes/notifications');
 const lidarrRoutes = require('./routes/lidarr');
 const linkGrabberRoutes = require('./routes/linkgrabber');
+const podcastRoutes = require('./routes/podcasts');
+const trailerRoutes = require('./routes/trailers');
 
 const SqliteStore = SqliteStoreFactory(session);
 
@@ -169,6 +171,8 @@ function createApp({ watchRepository, watchService, checkAllWatches, buildInfoPa
   app.use('/api/library', libraryRoutes);
   app.use('/api/notifications', notificationsRoutes);
   app.use('/api/linkgrabber', linkGrabberRoutes);
+  app.use('/api/podcasts', podcastRoutes);
+  app.use('/api/trailers', trailerRoutes);
   app.use('/api/lidarr', lidarrRoutes);
   app.use('/api/torznab', lidarrRoutes);
   app.use('/api/v2', lidarrRoutes.qbitRouter || lidarrRoutes);

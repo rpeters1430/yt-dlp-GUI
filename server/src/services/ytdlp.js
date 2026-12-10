@@ -843,6 +843,24 @@ function normalizeDownloadSection(value) {
 
 const CONCURRENT_FRAGMENTS = Math.max(1, Math.min(16, parseInt(process.env.CONCURRENT_FRAGMENTS || '4', 10) || 1));
 
+// Fixed tag values ({ album: 'My Podcast', genre: 'Podcast' }) written by --embed-metadata.
+// --parse-metadata only interprets templates, and a bare word would be read as a field name,
+// so each value is prefixed with an always-empty field. Colons separate FROM:TO and are
+// escaped; % is the template escape. Backslashes and line breaks are dropped.
+const METADATA_FIELD_RE = /^(?:album|album_artist|artist|genre|composer|meta_[a-z_]+)$/;
+function metadataFieldArgs(fields) {
+  if (!fields || typeof fields !== 'object') return [];
+  const args = [];
+  for (const [field, raw] of Object.entries(fields)) {
+    if (!METADATA_FIELD_RE.test(field) || raw == null) continue;
+    const value = String(raw).replace(/[\\\r\n\0]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!value) continue;
+    const escaped = value.replace(/%/g, '%%').replace(/:/g, '\\:');
+    args.push('--parse-metadata', `%(__fixed|)s${escaped}:%(${field})s`);
+  }
+  return args;
+}
+
 function buildDownloadArgs(url, rawOptions = {}) {
   const { options, caps } = resolveDownloadOptions(url, rawOptions);
   const {
@@ -859,6 +877,7 @@ function buildDownloadArgs(url, rawOptions = {}) {
     outputTemplate = null,
     audioQuality = null,
     postprocessorArgs = null,
+    metadataFields = null,
   } = options;
 
   // Queued jobs always pass a template (see outputTemplate.resolveTemplate); this fallback
@@ -934,6 +953,7 @@ function buildDownloadArgs(url, rawOptions = {}) {
   if (embedChapters && !audioOnly) {
     args.push('--embed-chapters');
   }
+  args.push(...metadataFieldArgs(metadataFields));
 
   // SponsorBlock: cut the chosen segment categories out of the file automatically.
   // resolveDownloadOptions already cleared this for sites SponsorBlock doesn't cover.
@@ -996,6 +1016,8 @@ function buildDownloadArgs(url, rawOptions = {}) {
   if (options.downloadSections) {
     args.push('--download-sections', options.downloadSections.trim());
   }
+  // A re-grabbed trailer replaces the one saved under the same name.
+  if (options.forceOverwrites) args.push('--force-overwrites');
 
   // SponsorBlock removal and --download-sections cut the file with a stream copy, which snaps
   // video to the nearest keyframe and can leave a brief glitch at each cut.
@@ -1772,6 +1794,7 @@ module.exports = {
   searchYouTube,
   download,
   buildDownloadArgs,
+  metadataFieldArgs,
   normalizeDownloadSection,
   buildFormatSelector,
   resolveDownloadOptions,
