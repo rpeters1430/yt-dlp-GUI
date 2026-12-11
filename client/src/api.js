@@ -149,6 +149,7 @@ export const api = {
   listTrailerItems: (source) => request(`/trailers/items?source=${encodeURIComponent(source)}`),
   grabTrailers: (payload) => request('/trailers/grab', { method: 'POST', body: JSON.stringify(payload) }),
   grabMissingTrailers: (source, limit) => request('/trailers/grab-missing', { method: 'POST', body: JSON.stringify({ source, limit }) }),
+  createTrailerFolders: (source, ids) => request('/trailers/create-folders', { method: 'POST', body: JSON.stringify({ source, ids }) }),
 
   // Podcast Watches and their private RSS feeds
   listPodcasts: () => request('/podcasts'),

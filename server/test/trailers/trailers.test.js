@@ -254,3 +254,42 @@ test('re-grabs and overlapping grabs never queue the same trailer twice', async 
   assert.equal(overlapping.results[0].reason, 'Already being grabbed');
   assert.equal(queued.filter((q) => q.url.endsWith('=up')).length, 1);
 });
+
+test('createFolders makes a missing title folder inside an existing library root only', async (t) => {
+  const { trailers } = loadTrailers(t);
+  const media = tempDir(t);
+  trailers.updateConfig({ sonarr: { url: 'http://sonarr:8989', apiKey: 'k2' }, pathMappings: `/tv => ${media}\n/gone => ${path.join(media, 'no-such-root')}` });
+  fakeArr(trailers, {
+    series: [
+      { id: 21, title: 'New Show', path: '/tv/New Show', statistics: { episodeFileCount: 0 } },
+      { id: 22, title: 'Lost Root', path: '/gone/Lost Root', statistics: { episodeFileCount: 0 } },
+    ],
+  });
+
+  const before = (await trailers.listItems('sonarr')).items;
+  const newShow = before.find((i) => i.id === 21);
+  const lostRoot = before.find((i) => i.id === 22);
+  assert.equal(newShow.status, 'no_folder');
+  assert.equal(newShow.canCreateFolder, true);
+  assert.equal(lostRoot.canCreateFolder, false);
+  assert.match(lostRoot.folderNote, /Library folder .* not found here/);
+
+  const result = await trailers.createFolders('sonarr', [21, 22, 99]);
+  assert.equal(result.created, 1);
+  assert.ok(fs.statSync(path.join(media, 'New Show')).isDirectory());
+  assert.equal(fs.existsSync(path.join(media, 'no-such-root')), false, 'a missing library root is never created');
+  const byId = Object.fromEntries(result.results.map((r) => [r.id, r]));
+  assert.equal(byId[22].result, 'skipped');
+  assert.match(byId[99].reason, /Not found in Sonarr/);
+
+  const after = (await trailers.listItems('sonarr')).items.find((i) => i.id === 21);
+  assert.equal(after.status, 'missing');
+  assert.equal(after.canCreateFolder, false);
+  assert.match((await trailers.createFolders('sonarr', [21])).results[0].reason, /already exists/);
+});
+
+test('POST /api/trailers/create-folders validates its input', async (t) => {
+  const { call } = await signedInApp(t);
+  assert.equal((await call('POST', '/api/trailers/create-folders', { source: 'lidarr', ids: [1] })).status, 400);
+  assert.equal((await call('POST', '/api/trailers/create-folders', { source: 'sonarr', ids: 'x' })).status, 400);
+});

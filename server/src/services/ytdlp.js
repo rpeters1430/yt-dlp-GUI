@@ -12,6 +12,7 @@ const { DEFAULT_TEMPLATE: DEFAULT_OUTPUT_TEMPLATE } = require('./outputTemplate'
 
 const {
   YTDLP_BIN, DOWNLOAD_DIR, VIDEO_DIR, MUSIC_DIR, COOKIES_FILE, YTDLP_CACHE_DIR, getQuickjsBin, getFfmpegDir, getFfmpegBin, jsRuntimeArgs,
+  resolveYtdlpBin, describeMissingYtdlp,
 } = require('./ytdlpPaths');
 const {
   cookieArgs, setTwitchAuthCookie, hasTwitchAuthCookie, getTwitchAuthTokenMasked,
@@ -20,19 +21,24 @@ const {
 const {
   getVersions, detectJsRuntimes, updateYtdlp, updateFfmpeg, updateFfmpegIfAvailable, updateQuickjs, updateQuickjsIfAvailable,
   updateDeno, updateDenoIfAvailable, computeFileSha256, parseSha256ForAsset, verifyExecutableHeader,
+  waitForYtdlpUpdate,
 } = require('./ytdlpTools');
 
 function spawnYtdlp(args, options) {
   const { args: spawnArgs, cleanup } = withPrivateCookies(args);
   let proc;
   try {
-    proc = spawn(YTDLP_BIN, spawnArgs, options);
+    proc = spawn(resolveYtdlpBin(), spawnArgs, options);
   } catch (e) {
     cleanup();
     throw e;
   }
   proc.once('close', cleanup);
-  proc.once('error', cleanup);
+  proc.once('error', (err) => {
+    cleanup();
+    // "spawn yt-dlp ENOENT" alone doesn't say whether yt-dlp is missing or a broken shim.
+    if (err && err.code === 'ENOENT') err.message = describeMissingYtdlp();
+  });
   return proc;
 }
 
@@ -359,9 +365,17 @@ async function getInfo(url, { resolveShare = true, reuseRecent = false, ...optio
     }
   }
   let info;
+  await waitForYtdlpUpdate();
   try {
     info = await getInfoResolved(resolved, options);
   } catch (err) {
+    // An update that started after the wait above had yt-dlp briefly missing: wait it out.
+    if (err.code === 'ENOENT') {
+      console.warn(`[ytdlp:info] yt-dlp missing (${resolved}), retrying after any update finishes`);
+      await waitForYtdlpUpdate();
+      await new Promise((r) => setTimeout(r, 2000));
+      return getInfoResolved(resolved, options);
+    }
     const isTransient = /timed out|ECONNRESET|ETIMEDOUT|Connection reset|socket hang up|WinError/i.test(err.message);
     if (isTransient) {
       console.warn(`[ytdlp:info] Transient lookup failure (${resolved}), retrying once: ${err.message}`);
@@ -1358,6 +1372,7 @@ async function download(url, options = {}, onProgress, onLog) {
   // stopDownload() can't reach it: without this check yt-dlp would start for a deleted job.
   if (options.signal?.aborted) throw new Error('Download aborted by user');
   nasProcessing.prepareWorkDirectory(options.outputTemplate || `${VIDEO_DIR}/${DEFAULT_OUTPUT_TEMPLATE}`, options);
+  await waitForYtdlpUpdate();
   const coordinator = nasProcessing.enabled() ? await processingGate.listen() : null;
   if (options.signal?.aborted) throw new Error('Download aborted by user');
   const args = buildDownloadArgs(url, options);

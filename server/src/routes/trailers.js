@@ -68,6 +68,18 @@ router.post('/grab', async (req, res) => {
   }
 });
 
+// Creates the folders of titles Radarr/Sonarr haven't imported anything for yet.
+router.post('/create-folders', async (req, res) => {
+  const { source, ids } = req.body || {};
+  if (!sourceParam(source)) return res.status(400).json({ error: 'source must be radarr or sonarr' });
+  if (!Array.isArray(ids) || ids.length > 500) return res.status(400).json({ error: 'ids must be a list of up to 500 IDs' });
+  try {
+    res.json(await trailers.createFolders(source, ids));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 router.post('/grab-missing', async (req, res) => {
   const { source, limit } = req.body || {};
   if (!sourceParam(source)) return res.status(400).json({ error: 'source must be radarr or sonarr' });
