@@ -178,6 +178,24 @@ export default function TrailerSettings() {
     }
   }
 
+  async function createFolders(ids) {
+    if (library?.source !== source) return;
+    setMessage('');
+    setError('');
+    setRowBusy(ids.length === 1 ? `folder-${ids[0]}` : 'bulk-folders');
+    try {
+      const result = await api.createTrailerFolders(source, ids);
+      const problems = result.results.filter((r) => r.result !== 'created');
+      const first = problems[0];
+      setMessage(`${result.created} folder${result.created === 1 ? '' : 's'} created${problems.length ? ` · ${problems.length} skipped (${first.title ? `${first.title}: ` : ''}${first.reason})` : ''}.`);
+      await loadLibrary();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRowBusy(null);
+    }
+  }
+
   const filtered = useMemo(() => {
     if (!library) return [];
     const q = query.trim().toLowerCase();
@@ -191,6 +209,7 @@ export default function TrailerSettings() {
   }, [library]);
 
   const missingWithFiles = library ? library.items.filter((i) => i.status === 'missing' && i.hasFile).length : 0;
+  const creatableFolderIds = library ? library.items.filter((i) => i.canCreateFolder).map((i) => i.id) : [];
 
   return (
     <>
@@ -346,6 +365,17 @@ export default function TrailerSettings() {
                 >
                   {rowBusy === 'bulk' ? 'Queueing…' : `Grab all missing (${missingWithFiles})`}
                 </button>
+                {creatableFolderIds.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => createFolders(creatableFolderIds)}
+                    disabled={rowBusy !== null}
+                    title={`Create the folders ${current.label} hasn't made yet, so their trailers can be saved`}
+                  >
+                    {rowBusy === 'bulk-folders' ? 'Creating…' : `Create missing folders (${creatableFolderIds.length})`}
+                  </button>
+                )}
               </div>
 
               {filtered.length === 0 ? (
@@ -371,6 +401,9 @@ export default function TrailerSettings() {
                           {item.status === 'no_folder' && (
                             <span className="muted small mono">{item.localPath || item.remotePath}</span>
                           )}
+                          {item.status === 'no_folder' && item.folderNote && (
+                            <span className="muted small">{item.folderNote}</span>
+                          )}
                           {source === 'radarr' && !item.hasFile && item.status !== 'no_folder' && (
                             <span className="muted small">not downloaded yet</span>
                           )}
@@ -393,6 +426,11 @@ export default function TrailerSettings() {
                         )}
                       </div>
                       <div className="trailer-actions">
+                        {item.status === 'no_folder' && item.canCreateFolder && (
+                          <button type="button" className="btn-secondary" onClick={() => createFolders([item.id])} disabled={rowBusy !== null}>
+                            {rowBusy === `folder-${item.id}` ? 'Creating…' : 'Create folder'}
+                          </button>
+                        )}
                         {(item.status === 'missing' || item.status === 'failed') && (
                           <button type="button" className="btn-secondary" onClick={() => grab([item.id])} disabled={rowBusy !== null}>
                             {rowBusy === item.id ? 'Searching…' : 'Grab'}

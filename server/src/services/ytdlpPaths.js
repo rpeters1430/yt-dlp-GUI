@@ -66,6 +66,67 @@ function findOnPath(name) {
   return null;
 }
 
+// A script whose "#!" interpreter is gone (e.g. a pip shim in /config/python/bin left over
+// from an older image's Python) fails to spawn with the same ENOENT as a missing binary.
+function hasWorkingInterpreter(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(256);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    const head = buf.subarray(0, n).toString('utf8');
+    if (!head.startsWith('#!')) return true;
+    const interpreter = head.slice(2).split('\n')[0].trim().split(/\s+/)[0];
+    if (!interpreter || !path.isAbsolute(interpreter)) return true;
+    fs.accessSync(interpreter, fs.constants.X_OK);
+    return true;
+  } catch (_) {
+    return false;
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch (_) { /* already closed */ }
+  }
+}
+
+// Every executable named `name` in CUSTOM_BIN_DIR and on PATH, in lookup order.
+function findAllOnPath(name) {
+  const names = process.platform === 'win32' ? [`${name}.exe`, name] : [name];
+  const dirs = [CUSTOM_BIN_DIR, ...(process.env.PATH || '').split(path.delimiter)].filter(Boolean);
+  const found = [];
+  for (const dir of dirs) {
+    for (const binName of names) {
+      const candidate = path.join(dir, binName);
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        if (fs.statSync(candidate).isFile() && !found.includes(candidate)) found.push(candidate);
+      } catch { /* not here */ }
+    }
+  }
+  return found;
+}
+
+// The yt-dlp to run: YTDLP_BIN as given when it's a path, else the first copy on PATH whose
+// interpreter still exists. Falls back to the bare name so spawn reports the failure.
+function resolveYtdlpBin() {
+  const bin = process.env.YTDLP_BIN || YTDLP_BIN;
+  if (path.isAbsolute(bin) || bin.includes('/') || bin.includes('\\')) return bin;
+  const candidates = findAllOnPath(bin);
+  return candidates.find(hasWorkingInterpreter) || candidates[0] || bin;
+}
+
+// Explains a "spawn yt-dlp ENOENT": which copies were found and why none could start.
+function describeMissingYtdlp() {
+  const bin = process.env.YTDLP_BIN || YTDLP_BIN;
+  const candidates = path.isAbsolute(bin) ? [bin] : findAllOnPath(bin);
+  if (!candidates.length) {
+    return `yt-dlp was not found (YTDLP_BIN=${bin}; PATH=${process.env.PATH || ''}). Reinstall it with "Update yt-dlp" in Settings, or set YTDLP_BIN.`;
+  }
+  const broken = candidates.filter((c) => !hasWorkingInterpreter(c));
+  if (broken.length) {
+    return `yt-dlp could not start: ${broken.join(', ')} points at a Python interpreter that no longer exists. Delete it, or run "Update yt-dlp" in Settings to reinstall.`;
+  }
+  return `yt-dlp could not start (tried ${candidates.join(', ')}).`;
+}
+
 // JS runtimes yt-dlp may use to solve YouTube's JS challenges, as yt-dlp names them.
 // JS_RUNTIMES (comma-separated, e.g. "quickjs" or "node,quickjs") limits the set; by default
 // every one that's present is enabled and yt-dlp picks its preferred (deno > node > quickjs).
@@ -123,5 +184,5 @@ function getFfmpegBin() {
 module.exports = {
   YTDLP_BIN, DOWNLOAD_DIR, VIDEO_DIR, MUSIC_DIR, CONFIG_DIR, COOKIES_FILE, CRAWLER_COOKIES_FILE, YTDLP_CACHE_DIR, CUSTOM_BIN_DIR,
   FFMPEG_BUILD_MARKER, resolveMusicDir, resolvePodcastDir, getQuickjsBin, getFfmpegDir, getFfmpegBin,
-  findOnPath, getJsRuntimes, jsRuntimeArgs,
+  findOnPath, findAllOnPath, hasWorkingInterpreter, resolveYtdlpBin, describeMissingYtdlp, getJsRuntimes, jsRuntimeArgs,
 };

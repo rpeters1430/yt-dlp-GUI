@@ -205,6 +205,51 @@ function dirExists(dir) {
   }
 }
 
+// Whether this app may create a title's missing folder: only the title folder itself, inside
+// a library root that already exists and that this app can write to (so a wrong path mapping
+// can't scatter new directory trees around the disk).
+function folderCreatable(localPath) {
+  if (!localPath) return { canCreate: false, reason: 'Radarr/Sonarr reported no folder for this title' };
+  if (dirExists(localPath)) return { canCreate: false, reason: 'Folder already exists' };
+  const parent = path.dirname(localPath);
+  if (!dirExists(parent)) {
+    return { canCreate: false, reason: `Library folder ${parent} not found here (check the path mappings)` };
+  }
+  try {
+    fs.accessSync(parent, fs.constants.W_OK);
+  } catch (_) {
+    return { canCreate: false, reason: `No write access to ${parent}` };
+  }
+  return { canCreate: true, reason: null };
+}
+
+// Creates the missing folders of `ids` (Sonarr series with no episodes yet, Radarr movies not
+// downloaded yet) so their trailers have somewhere to go.
+async function createFolders(source, ids, { library = null } = {}) {
+  if (!SOURCES.includes(source)) throw new Error('Unknown source');
+  const wanted = new Set((ids || []).map(Number).filter(Number.isInteger));
+  if (!wanted.size) throw new Error('Pick at least one title');
+  const items = (library || await fetchLibrary(source)).filter((i) => wanted.has(i.id));
+  const results = [];
+  for (const item of items) {
+    const check = folderCreatable(item.localPath);
+    if (!check.canCreate) {
+      results.push({ id: item.id, title: item.title, result: 'skipped', reason: check.reason });
+      continue;
+    }
+    try {
+      fs.mkdirSync(item.localPath);
+      results.push({ id: item.id, title: item.title, result: 'created', path: item.localPath });
+    } catch (err) {
+      results.push({ id: item.id, title: item.title, result: 'failed', reason: err.message });
+    }
+  }
+  for (const id of wanted) {
+    if (!items.some((i) => i.id === id)) results.push({ id, result: 'skipped', reason: `Not found in ${SOURCE_LABELS[source]}` });
+  }
+  return { results, created: results.filter((r) => r.result === 'created').length };
+}
+
 // The common shape of a Radarr movie and a Sonarr series.
 function normalizeEntry(source, entry, mappings) {
   const remotePath = entry.path || null;
@@ -267,9 +312,12 @@ async function listItems(source) {
   const items = library.map((item) => {
     const row = rows.get(item.id);
     const state = itemStatus(item, row);
+    const folder = state.status === 'no_folder' ? folderCreatable(item.localPath) : null;
     return {
       ...item,
       ...state,
+      canCreateFolder: !!folder?.canCreate,
+      folderNote: folder && !folder.canCreate ? folder.reason : null,
       percent: row && ACTIVE_STATUSES.includes(row.download_status) ? row.percent || 0 : null,
       downloadId: row ? row.download_id : null,
       videoUrl: row ? row.video_url : null,
@@ -371,7 +419,7 @@ async function grabOne(source, item, { force, videoUrl, priority, quality }) {
   // Read now rather than from a list taken before earlier titles' searches ran.
   const state = itemStatus(item, trailerRow(source, item.id));
   if (state.status === 'no_folder') {
-    const error = `Folder not found here: ${item.localPath || item.remotePath || 'no path'} (add a path mapping, or wait until ${SOURCE_LABELS[source]} has imported it)`;
+    const error = `Folder not found here: ${item.localPath || item.remotePath || 'no path'} (create it, add a path mapping, or wait until ${SOURCE_LABELS[source]} has imported it)`;
     recordAttempt(source, item, { error });
     return skip(error);
   }
@@ -486,6 +534,8 @@ module.exports = {
   mapPath,
   testConnection,
   findExistingTrailer,
+  folderCreatable,
+  createFolders,
   normalizeEntry,
   listItems,
   pickTrailer,

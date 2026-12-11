@@ -91,7 +91,7 @@ function updateYtdlp(channel) {
   args.push('yt-dlp[default,curl-cffi]');
 
   isUpdatingYtdlp = true;
-  return new Promise((resolve, reject) => {
+  const update = new Promise((resolve, reject) => {
     const proc = spawn('pip3', args);
     let stdout = '';
     let stderr = '';
@@ -109,6 +109,17 @@ function updateYtdlp(channel) {
       reject(err);
     });
   });
+  ytdlpUpdate = update.then(() => {}, () => {}).finally(() => { ytdlpUpdate = null; });
+  return update;
+}
+
+// pip removes the old yt-dlp before writing the new one, so a yt-dlp started mid-update
+// fails with "spawn yt-dlp ENOENT". Callers await this first; it resolves at once when no
+// update runs, and never rejects. Capped so a hung pip can't stall every lookup forever.
+let ytdlpUpdate = null;
+function waitForYtdlpUpdate(maxWaitMs = 5 * 60 * 1000) {
+  if (!ytdlpUpdate) return Promise.resolve();
+  return Promise.race([ytdlpUpdate, new Promise((r) => setTimeout(r, maxWaitMs).unref?.())]);
 }
 
 function computeFileSha256(filePath) {
@@ -731,6 +742,7 @@ module.exports = {
   firstLine,
   getVersions,
   updateYtdlp,
+  waitForYtdlpUpdate,
   updateFfmpeg,
   updateFfmpegIfAvailable,
   updateQuickjs,
