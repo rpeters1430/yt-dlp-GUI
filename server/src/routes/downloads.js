@@ -51,13 +51,13 @@ router.post('/info', async (req, res) => {
     url = await ytdlp.resolveShareUrl(url);
     // Fetch one extra entry to tell whether a preview without a reported total was capped.
     let playlistEnd = ytdlp.isPlaylistUrl(url) ? PLAYLIST_PREVIEW_SIZE + 1 : null;
-    let info = await ytdlp.getInfo(url, { flatPlaylist: true, playlistEnd, resolveShare: false, reuseRecent: true, onProgress: report });
+    let info = await ytdlp.getInfo(url, { flatPlaylist: true, playlistEnd, resolveShare: false, reuseRecent: true, interactive: true, onProgress: report });
 
     // A flat probe already extracts ordinary videos fully. Only a bare reference needs
     // another probe, whose result may itself be a playlist.
     if (info._type === 'url' || info._type === 'url_transparent') {
       playlistEnd = null;
-      info = await ytdlp.getInfo(info.url || url, { flatPlaylist: false, onProgress: report });
+      info = await ytdlp.getInfo(info.url || url, { flatPlaylist: false, interactive: true, onProgress: report });
     }
     const isPlaylist = info._type === 'playlist' || Array.isArray(info.entries);
 

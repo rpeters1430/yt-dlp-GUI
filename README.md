@@ -409,7 +409,7 @@ Pass configuration variables through `.env` or the `environment:` block in `dock
 | `LIVE_DOWNLOAD_IDLE_TIMEOUT_MS` | `3600000` (60m) | Extended watchdog allowance for active live stream captures. |
 | `PLAYLIST_DOWNLOAD_IDLE_TIMEOUT_MS`| `3600000` (60m) | Watchdog allowance for large playlists during pre-download info checks. |
 | `DOWNLOAD_MAX_QUIET_MS` | `14400000` (4h) | Maximum quiet allowance for CPU/IO busy jobs during heavy remuxing. |
-| `GETINFO_TIMEOUT_MS` | `120000` (2m) | Timeout for metadata analysis lookups and Watch checks. |
+| `GETINFO_TIMEOUT_MS` | `120000` (2m) | Timeout for metadata analysis lookups and Watch checks. Interactive YouTube probes share this budget across retries, with a 15-second socket timeout and one extractor retry. |
 
 ### Binaries & Update Schedules
 
