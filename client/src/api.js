@@ -9,11 +9,23 @@ export function setUnauthorizedHandler(fn) {
 }
 
 async function request(path, options = {}) {
-  const res = await fetch(BASE + path, {
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    ...options,
-  });
+  let res;
+  try {
+    res = await fetch(BASE + path, {
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      ...options,
+    });
+  } catch (err) {
+    // fetch() only rejects when no response arrived at all: the connection dropped, the
+    // phone slept or switched networks, or a proxy cut a long request. Tag it so callers
+    // can retry, and replace the browser's opaque "Failed to fetch" / "Load failed".
+    if (err && err.name === 'AbortError') throw err;
+    const error = new Error('Lost connection to the server');
+    error.network = true;
+    error.cause = err;
+    throw error;
+  }
   if (!res.ok) {
     if (res.status === 401 && path !== '/auth/login' && path !== '/auth/me' && unauthorizedHandler) {
       unauthorizedHandler();

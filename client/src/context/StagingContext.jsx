@@ -4,6 +4,7 @@ import { defaultDownloadOptions, isWatchableUrl, normalizeUrl } from '../compone
 import { getStoredDownloadDefaults, storeDownloadDefaults } from '../prefs.js';
 import { useDownloads } from './DownloadsContext.jsx';
 import { splitPlaylistVideoUrl } from '../playlistLinks.js';
+import { withNetworkRetry } from '../analyzeRetry.js';
 
 // Links pasted on Home wait here ("Ready to download") until they're queued. It lives above
 // the routes so the tray survives a trip to another page and back.
@@ -129,7 +130,14 @@ export function StagingProvider({ children }) {
           const item = pendingAnalyses.current.shift();
           update(item.id, { queuedForAnalysis: false });
           try {
-            const info = await api.getInfo(item.url, item.analyzeId);
+            const info = await withNetworkRetry(() => api.getInfo(item.url, item.analyzeId), {
+              // The server keeps probing after a dropped connection, so asking again with
+              // the same analyzeId rejoins that probe and its progress events.
+              shouldStop: () => !stagedRef.current.some((it) => it.id === item.id),
+              onRetry: (attempt) => update(item.id, (it) => ({
+                steps: [...(it.steps || []), { source: 'app', message: `Connection dropped, reconnecting (${attempt})`, at: Date.now() }].slice(-MAX_STEPS),
+              })),
+            });
             update(item.id, { loading: false, info });
             if (!info.isPlaylist) {
               api.checkDuplicates([{ url: item.url, id: info.id, extractor: info.extractor }])
