@@ -1,7 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import Art from '../Art.jsx';
-import AnalyzeSteps, { AnalyzeArt } from './AnalyzeProgress.jsx';
+import AnalyzeSteps, { AnalyzeArt, AnalyzeFailure } from './AnalyzeProgress.jsx';
 import { useStaging, stagedAction } from '../../context/StagingContext.jsx';
 import { summarizeOptions } from '../DownloadOptionsFields.jsx';
 import { formatCount, formatDuration, shortDate, siteName } from '../../format.js';
@@ -30,7 +30,7 @@ function formatLine(item, opts) {
 }
 
 function StagedCard({ item, defaults, onOptions }) {
-  const { remove, update, analyze } = useStaging();
+  const { remove, update, analyze, retryAnalysis } = useStaging();
   const { info, loading, error } = item;
   const opts = item.opts || defaults;
   const site = info?.capabilities?.site?.name || siteName(info?.extractor);
@@ -48,7 +48,7 @@ function StagedCard({ item, defaults, onOptions }) {
         <div className={`staged-title${loading ? ' mono muted' : ''}`}>{loading || !info ? item.url : (info.title || item.url)}</div>
         {meta && <div className="staged-meta">{meta}</div>}
         {error ? (
-          <div className="staged-format text-accent">Couldn&apos;t analyze: {error} · will try anyway</div>
+          <AnalyzeFailure item={item} onRetry={() => retryAnalysis(item.id)} />
         ) : loading ? (
           item.queuedForAnalysis
             ? <div className="staged-format muted">Waiting to analyze</div>

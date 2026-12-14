@@ -4,6 +4,7 @@ import { defaultDownloadOptions, isWatchableUrl, normalizeUrl } from '../compone
 import { getStoredDownloadDefaults, storeDownloadDefaults } from '../prefs.js';
 import { useDownloads } from './DownloadsContext.jsx';
 import { splitPlaylistVideoUrl } from '../playlistLinks.js';
+import { withNetworkRetry } from '../analyzeRetry.js';
 
 // Links pasted on Home wait here ("Ready to download") until they're queued. It lives above
 // the routes so the tray survives a trip to another page and back.
@@ -127,9 +128,16 @@ export function StagingProvider({ children }) {
       try {
         while (pendingAnalyses.current.length) {
           const item = pendingAnalyses.current.shift();
-          update(item.id, { queuedForAnalysis: false });
+          update(item.id, { queuedForAnalysis: false, startedAt: Date.now() });
           try {
-            const info = await api.getInfo(item.url, item.analyzeId);
+            const info = await withNetworkRetry(() => api.getInfo(item.url, item.analyzeId), {
+              // The server keeps probing after a dropped connection, so asking again with
+              // the same analyzeId rejoins that probe and its progress events.
+              shouldStop: () => !stagedRef.current.some((it) => it.id === item.id),
+              onRetry: (attempt) => update(item.id, (it) => ({
+                steps: [...(it.steps || []), { source: 'app', message: `Connection dropped, reconnecting (${attempt})`, at: Date.now() }].slice(-MAX_STEPS),
+              })),
+            });
             update(item.id, { loading: false, info });
             if (!info.isPlaylist) {
               api.checkDuplicates([{ url: item.url, id: info.id, extractor: info.extractor }])
@@ -140,7 +148,12 @@ export function StagingProvider({ children }) {
                 .catch(() => {});
             }
           } catch (err) {
-            update(item.id, { loading: false, error: err.message || 'Could not analyze this link' });
+            update(item.id, {
+              loading: false,
+              error: err.message || 'Could not analyze this link',
+              errorNetwork: !!err.network,
+              failedAt: Date.now(),
+            });
           }
         }
       } finally {
@@ -171,6 +184,9 @@ export function StagingProvider({ children }) {
         analyzeId: newAnalyzeId(),
         steps: [],
         error: '',
+        errorNetwork: false,
+        startedAt: null,
+        failedAt: null,
         info: null,
         dup: null,
         forceDuplicate: false,
@@ -196,6 +212,28 @@ export function StagingProvider({ children }) {
       return next;
     });
   }, []);
+  // Analyzes a link again after it failed, keeping its place and options in the tray.
+  const retryAnalysis = useCallback((id) => {
+    const item = stagedRef.current.find((it) => it.id === id);
+    if (!item || item.loading) return;
+    const fresh = {
+      ...item,
+      loading: true,
+      queuedForAnalysis: true,
+      analyzeId: newAnalyzeId(),
+      steps: [],
+      error: '',
+      errorNetwork: false,
+      startedAt: null,
+      failedAt: null,
+    };
+    const next = stagedRef.current.map((it) => (it.id === id ? fresh : it));
+    stagedRef.current = next;
+    setStaged(next);
+    pendingAnalyses.current.push(fresh);
+    drainAnalyses();
+  }, [drainAnalyses]);
+
   const clear = useCallback(() => {
     pendingAnalyses.current = [];
     stagedRef.current = [];
@@ -277,8 +315,8 @@ export function StagingProvider({ children }) {
   }, [defaults]);
 
   const value = useMemo(() => ({
-    staged, defaults, setDefaults, analyze, update, remove, clear, commit, committing,
-  }), [staged, defaults, setDefaults, analyze, update, remove, clear, commit, committing]);
+    staged, defaults, setDefaults, analyze, retryAnalysis, update, remove, clear, commit, committing,
+  }), [staged, defaults, setDefaults, analyze, retryAnalysis, update, remove, clear, commit, committing]);
 
   return <StagingContext.Provider value={value}>{children}</StagingContext.Provider>;
 }
