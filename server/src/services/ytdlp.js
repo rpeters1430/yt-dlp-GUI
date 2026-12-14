@@ -348,6 +348,33 @@ async function resolveShareUrl(url, { validateUrl = assertPublicUrlResolved } = 
 // watch scheduler's tick, forever.
 const GETINFO_TIMEOUT_MS = parseInt(process.env.GETINFO_TIMEOUT_MS || String(2 * 60 * 1000), 10);
 
+// Only collapse plain video links. Keep playlist, time, fragment and unknown
+// parameters distinct, and always pass the original validated URL to yt-dlp.
+function metadataKey(url) {
+  if (!/^https?:/i.test(url) || !URL.canParse(url)) return url;
+  const parsed = new URL(url);
+  const { hostname, pathname, searchParams } = parsed;
+  if (parsed.hash || parsed.port || parsed.username || parsed.password) return url;
+  let id;
+  if (hostname === 'youtu.be') {
+    id = pathname.slice(1);
+  } else if (/^(?:(?:www|m)\.)?youtube\.com$/.test(hostname)) {
+    if (pathname === '/watch' && searchParams.getAll('v').length === 1) {
+      id = searchParams.get('v');
+      searchParams.delete('v');
+    } else {
+      id = pathname.match(/^\/(?:live|shorts)\/([^/]+)$/)?.[1];
+    }
+  }
+  if (!id || !/^[\w-]{11}$/.test(id)) return url;
+  for (const key of searchParams.keys()) {
+    if (!['si', 'is', 'feature'].includes(key)) return url;
+  }
+  return 'youtube:' + id;
+}
+
+const activeAnalyses = new Map();
+
 // Pass { resolveShare: false } when the caller already ran resolveShareUrl(), so a link that
 // couldn't be resolved isn't retried (and doesn't pay the resolver timeouts) a second time.
 // Pass { reuseRecent: true } to accept a result probed for the same URL in the last few
@@ -356,16 +383,47 @@ async function getInfo(url, { resolveShare = true, reuseRecent = false, ...optio
   const resolved = resolveShare ? await resolveShareUrl(url) : url;
   await assertPublicUrlResolved(resolved);
   const cacheable = !options.playlistEnd && !options.playlistStart;
+  const key = cacheable ? metadataKey(resolved) : null;
   if (reuseRecent && cacheable) {
-    const recent = recallInfo(resolved);
+    const recent = recallInfo(key);
     if (recent) {
       console.log(`[ytdlp:info] Reusing metadata fetched moments ago for ${resolved}`);
       if (options.onProgress) options.onProgress({ source: 'app', message: 'Using metadata fetched moments ago' });
       return recent;
     }
   }
+  if (!options.interactive || !reuseRecent || !cacheable || !isYouTube(resolved)) {
+    return probeInfo(resolved, options, key);
+  }
+
+  const requestKey = JSON.stringify([key, !!options.flatPlaylist, options.impersonate]);
+  const active = activeAnalyses.get(requestKey);
+  if (active) {
+    if (options.onProgress) {
+      active.listeners.add(options.onProgress);
+      options.onProgress({ source: 'app', message: 'Joining analysis already in progress' });
+    }
+    return active.promise;
+  }
+
+  const listeners = new Set();
+  if (options.onProgress) listeners.add(options.onProgress);
+  const onProgress = (stage) => {
+    for (const listener of listeners) {
+      try { listener(stage); } catch (_) {}
+    }
+  };
+  const promise = probeInfo(resolved, { ...options, onProgress }, key)
+    .finally(() => activeAnalyses.delete(requestKey));
+  activeAnalyses.set(requestKey, { promise, listeners });
+  return promise;
+}
+
+async function probeInfo(resolved, options, key) {
   let info;
   await waitForYtdlpUpdate();
+  // Keep transient retries within one probe budget for interactive YouTube analysis.
+  if (options.interactive && isYouTube(resolved)) options.deadline = Date.now() + GETINFO_TIMEOUT_MS;
   try {
     info = await getInfoResolved(resolved, options);
   } catch (err) {
@@ -376,16 +434,18 @@ async function getInfo(url, { resolveShare = true, reuseRecent = false, ...optio
       await new Promise((r) => setTimeout(r, 2000));
       return getInfoResolved(resolved, options);
     }
+    if (options.deadline && (err.code === 'INFO_TIMEOUT' || Date.now() + 600 >= options.deadline)) throw err;
     const isTransient = /timed out|ECONNRESET|ETIMEDOUT|Connection reset|socket hang up|WinError/i.test(err.message);
     if (isTransient) {
       console.warn(`[ytdlp:info] Transient lookup failure (${resolved}), retrying once: ${err.message}`);
+      if (options.deadline) options.onProgress?.({ source: 'app', message: 'Connection interrupted, retrying once' });
       await new Promise((r) => setTimeout(r, 600));
       info = await getInfoResolved(resolved, options);
     } else {
       throw err;
     }
   }
-  if (cacheable) rememberInfo(resolved, info);
+  if (key) rememberInfo(key, info);
   return info;
 }
 
@@ -444,7 +504,7 @@ function ytdlpWarningLines(stderr) {
 // onProgress, when given, receives each parseStageLine() result while yt-dlp works. -J is
 // quiet by default; --no-quiet prints those status lines on stdout ahead of the single JSON
 // line, so they're split off from the JSON below.
-function getInfoResolved(url, { flatPlaylist = false, playlistStart = null, playlistEnd = null, onProgress = null, impersonate } = {}) {
+function getInfoResolved(url, { deadline, flatPlaylist = false, playlistStart = null, playlistEnd = null, onProgress = null, impersonate } = {}) {
   return new Promise((resolve, reject) => {
     try {
       assertPublicUrl(url);
@@ -455,10 +515,14 @@ function getInfoResolved(url, { flatPlaylist = false, playlistStart = null, play
     // an error ("This live event will begin in …") — so the link could never be probed and
     // offered as "wait for it to start". Callers check for empty formats themselves.
     const args = ['-J', '--ignore-no-formats-error', ...commonArgs({ impersonate, url })];
+    const remaining = deadline ? deadline - Date.now() : GETINFO_TIMEOUT_MS;
+    if (remaining <= 0) return reject(new Error('Metadata lookup timed out before retry'));
+    if (deadline) args.push('--socket-timeout', '15', '--extractor-retries', '1');
+    const trackStages = deadline || onProgress;
     if (flatPlaylist) args.push('--flat-playlist');
     if (playlistStart && playlistStart > 0) args.push('--playlist-start', String(playlistStart));
     if (playlistEnd) args.push('--playlist-end', String(playlistEnd));
-    if (onProgress) args.push('--no-quiet');
+    if (trackStages) args.push('--no-quiet');
     args.push(url);
 
     console.log(`[ytdlp:info] Fetching metadata for ${url}`);
@@ -473,46 +537,50 @@ function getInfoResolved(url, { flatPlaylist = false, playlistStart = null, play
       timedOut = true;
       console.error(`[ytdlp:info] Metadata lookup timed out (${url}), killing`);
       killProcessTree(proc, 'SIGKILL');
-    }, GETINFO_TIMEOUT_MS);
+    }, remaining);
 
     let pending = '';
     let jsonStarted = false;
+    let lastStage = '';
     const takeLines = (chunk) => {
+      // -J emits one potentially huge JSON line. Stop splitting as soon as it starts.
+      if (jsonStarted) {
+        stdout += chunk;
+        return;
+      }
       pending += chunk;
       const lines = pending.split('\n');
       pending = lines.pop();
       for (const line of lines) {
-        if (!jsonStarted) {
-          const trimmed = line.trim();
-          if (trimmed.startsWith('{')) {
-            jsonStarted = true;
-            stdout += line + '\n';
-          } else {
-            const stage = line.startsWith('[') ? parseStageLine(line) : null;
-            if (stage) {
-              try { onProgress(stage); } catch (_) {}
-            }
-          }
-        } else {
+        if (jsonStarted || line.trimStart().startsWith('{')) {
+          jsonStarted = true;
           stdout += line + '\n';
+          continue;
         }
+        const stage = parseStageLine(line);
+        if (stage) {
+          lastStage = stage.message.replace(/https?:\/\/\S+/gi, '[URL]');
+          try { onProgress?.(stage); } catch (_) {}
+        }
+      }
+      if (jsonStarted || pending.trimStart().startsWith('{')) {
+        jsonStarted = true;
+        stdout += pending;
+        pending = '';
       }
     };
     proc.stdout.on('data', (d) => {
-      if (onProgress) takeLines(d);
+      if (trackStages) takeLines(d);
       else stdout += d;
     });
     proc.stderr.on('data', (d) => (stderr += d));
     proc.on('close', (code) => {
       clearTimeout(timeout);
-      if (onProgress && pending) {
-        if (jsonStarted || pending.trim().startsWith('{')) {
-          stdout += pending;
-        }
-        pending = '';
-      }
       if (timedOut) {
-        return reject(new Error(`Metadata lookup timed out after ${Math.round(GETINFO_TIMEOUT_MS / 1000)}s`));
+        const detail = lastStage ? `. Last step: ${lastStage}` : '';
+        const error = new Error(`Metadata lookup timed out after ${Math.round(GETINFO_TIMEOUT_MS / 1000)}s${detail}`);
+        error.code = 'INFO_TIMEOUT';
+        return reject(error);
       }
       if (code !== 0) {
         const errMsg = stderr.trim() || `yt-dlp exited with code ${code}`;

@@ -14,6 +14,7 @@ process.env.CONFIG_DIR = path.join(sandbox, 'config');
 process.env.DOWNLOAD_DIR = path.join(sandbox, 'downloads');
 // The child is a local fake: these tests must never depend on external DNS.
 test.mock.method(require('dns').promises, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+process.env.GETINFO_TIMEOUT_MS = "2500";
 process.env.DOWNLOAD_IDLE_TIMEOUT_MS = '2500'; // Allow fixture startup while FFmpeg tests run concurrently.
 process.env.DOWNLOAD_MAX_QUIET_MS = '1'; // skip the CPU-busy grace period
 const ytdlp = require('../../src/services/ytdlp');
@@ -368,4 +369,58 @@ test('aborting staged work cleans only the job workspace', async t => {
   await assert.rejects(promise, /aborted/);
   assert.equal(fs.readFileSync(home, 'utf8'), 'previous video');
   assert.equal(fs.existsSync(directory), false);
+});
+
+test('interactive YouTube timeout reports the last step without launching another extraction', async () => {
+  process.env.FAKE_YTDLP = JSON.stringify({
+    steps: [{ out: '[youtube] 40aI4dqmIfs: Downloading m3u8 information' }],
+    hang: true,
+  });
+  const progress = [];
+  await assert.rejects(ytdlp.getInfo('https://www.youtube.com/live/40aI4dqmIfs', {
+    interactive: true, flatPlaylist: true, onProgress: (stage) => progress.push(stage.message),
+  }), { code: 'INFO_TIMEOUT', message: /Last step: Downloading m3u8 information/ });
+  assert.deepEqual(progress, ['Downloading m3u8 information']);
+});
+
+test('interactive analysis preserves upcoming broadcasts across split JSON chunks', async () => {
+  process.env.FAKE_YTDLP = JSON.stringify({ steps: [
+    { out: '[youtube] aaaaaaaaaaa: Downloading webpage' },
+    { raw: '{"live_status":' }, { sleep: 50 }, { raw: '"is_upcoming","formats":[]}' },
+  ] });
+  const info = await ytdlp.getInfo(URL, { interactive: true });
+  assert.equal(info.live_status, 'is_upcoming');
+  assert.deepEqual(info.formats, []);
+});
+
+test('equivalent YouTube links share one running probe, progress and recent formats', async () => {
+  ytdlp.clearRecentCaches();
+  const metadata = { id: 'aaaaaaaaaaa', formats: [{ format_id: '18' }] };
+  process.env.FAKE_YTDLP = JSON.stringify({ steps: [
+    { sleep: 100 }, { out: '[youtube] aaaaaaaaaaa: Downloading webpage' }, { raw: JSON.stringify(metadata) },
+  ] });
+  const progress = [[], []];
+  const options = { interactive: true, reuseRecent: true, flatPlaylist: true };
+  const [first, second] = await Promise.all([URL, 'https://youtu.be/aaaaaaaaaaa?si=share'].map((url, i) =>
+    ytdlp.getInfo(url, { ...options, onProgress: (stage) => progress[i].push(stage.message) })));
+  assert.equal(first, second);
+  for (const events of progress) assert.ok(events.includes('Downloading webpage'));
+
+  process.env.FAKE_YTDLP = JSON.stringify({ exit: 1 });
+  assert.equal(await ytdlp.getInfo('https://m.youtube.com/watch?v=aaaaaaaaaaa&feature=shared', { reuseRecent: true }), first);
+  for (const suffix of ['&list=PLabc', '&t=60', '#t=3', '&v=bbbbbbbbbbb']) {
+    await assert.rejects(ytdlp.getInfo(URL + suffix, options));
+  }
+});
+
+test('failed probes and live formats are never retained for the next analysis', async () => {
+  ytdlp.clearRecentCaches();
+  const options = { interactive: true, reuseRecent: true };
+  process.env.FAKE_YTDLP = JSON.stringify({ exit: 1 });
+  await assert.rejects(ytdlp.getInfo(URL, options));
+  for (const title of ['first', 'second']) {
+    const live = { title, is_live: true, formats: [{ format_id: 'live' }] };
+    process.env.FAKE_YTDLP = JSON.stringify({ steps: [{ raw: JSON.stringify(live) }] });
+    assert.deepEqual(await ytdlp.getInfo(URL, options), live);
+  }
 });
