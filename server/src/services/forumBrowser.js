@@ -102,6 +102,16 @@ function status() {
   };
 }
 
+function clearNeedsLogin(domains = []) {
+  let removed = false;
+  for (const d of domains) {
+    const host = String(d || '').toLowerCase().replace(/^\./, '').replace(/^www\./, '');
+    if (host && needsLogin.delete(host)) removed = true;
+  }
+  if (removed) changed();
+  return removed;
+}
+
 function changed() {
   events.emit('status', status());
 }
@@ -344,18 +354,21 @@ async function capture(browser, seen, url) {
   };
 }
 
-// Gives a profile that has never been signed in the login the person uploaded, so the first
-// renewal doesn't need them. Bot-check cookies stay out: the browser earns its own.
+// Gives the profile the login cookies to start with. Bot-check cookies stay out: the browser
+// earns its own. Any existing cookies for the same name/domain are overwritten so newly uploaded
+// cookies replace stale ones in the profile.
 async function seedLogin(browser, url, cookies) {
   const usable = (cookies || []).filter((c) => c.name && c.domain && !BOT_CHECK_COOKIE.test(c.name));
   if (!usable.length) return;
-  const { cookies: have } = await browser.page('Network.getCookies', { urls: [url] });
-  if (have.some((c) => c.name.endsWith('_user'))) return;
+  const parsed = new URL(url);
+  const pageHost = parsed.hostname.toLowerCase();
   for (const c of usable) {
+    const cleanDomain = c.domain.replace(/^\./, '');
+    const needsWildcard = c.domain.startsWith('.') || (cleanDomain !== pageHost && pageHost.endsWith(`.${cleanDomain}`));
     await browser.page('Network.setCookie', {
       name: c.name, value: c.value, path: c.path || '/', secure: Boolean(c.secure),
-      // Without a leading dot it belongs to that one host, which is set by URL, not domain.
-      ...(c.domain.startsWith('.') ? { domain: c.domain } : { url: `${new URL(url).protocol}//${c.domain}/` }),
+      url: `${parsed.protocol}//${cleanDomain}/`,
+      ...(needsWildcard ? { domain: `.${cleanDomain}` } : {}),
       ...(c.expiry > 1 ? { expires: c.expiry } : {}),
     }).catch(() => {});
   }
@@ -536,11 +549,12 @@ async function openLogin(url, {
     host,
     cancel: () => end({ ok: false, message: 'Closed without saving' }),
     async finish() {
-      if (ended || !browser) return;
+      if (ended) return;
+      if (!browser) throw new Error('The forum browser is still starting');
       const seen = await look(browser);
       if (seen.state === 'challenge' || seen.state === 'loading') throw new Error('The page is still on the bot check');
       // Whatever page it's on now: the cookies wanted are the forum's.
-      const captured = await capture(browser, { url, html: '' }, url);
+      const captured = await capture(browser, seen, url);
       if (ended) return;
       // Closed before the cookies are announced: crawls waiting for them use the same profile.
       await browser.close();
@@ -574,7 +588,11 @@ async function openLogin(url, {
       if (!ended) onFrame(data, { width: metadata.deviceWidth, height: metadata.deviceHeight });
     });
     await browser.page('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: VIEWPORT.width, maxHeight: VIEWPORT.height });
-    await browser.page('Page.navigate', { url });
+    const { errorText } = await browser.page('Page.navigate', { url });
+    if (errorText) {
+      await end({ ok: false, message: `The forum browser could not load ${host}: ${errorText}` });
+      return;
+    }
     const deadline = Date.now() + timeoutMs;
     while (!ended && !finishing) {
       if (Date.now() > deadline) { await end({ ok: false, message: 'Closed: nobody signed in in time' }); return; }
@@ -639,6 +657,7 @@ module.exports = {
   savedFor,
   save,
   forget,
+  clearNeedsLogin,
   canRenew,
   createLease,
   openLogin,

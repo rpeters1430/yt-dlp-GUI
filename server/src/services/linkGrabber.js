@@ -223,6 +223,7 @@ function saveCrawlerCookies(content) {
   }
   fs.writeFileSync(CRAWLER_COOKIES_FILE, content.trim(), { mode: 0o600 });
   const domains = [...new Set(cookies.map((c) => c.domain).filter(Boolean))];
+  forumBrowser.clearNeedsLogin(domains);
   return { ok: true, cookieCount: cookies.length, domains };
 }
 
@@ -731,7 +732,7 @@ function assertNotLoginPage(url, html) {
 // sees a thread with its links hidden.
 function guestWarning(url, html, cookies) {
   if (!isGuestPage(html)) return '';
-  const login = loginCookieName(cookiesFor(cookies, url).map((c) => c.name));
+  const login = loginCookieName(forHost(cookies, new URL(url).hostname).map((c) => c.name));
   if (!login) return '';
   return `${new URL(url).host} didn't accept the saved login (${login}), so links may be hidden. Log in under Forum logins, or export fresh cookies.`;
 }
@@ -854,14 +855,15 @@ async function requestWithRetry(url, init, { fetchImpl, retryBaseMs, signal, tim
 }
 
 // Loads a page in the forum browser, which runs only for this: the site's saved cookies were
-// refused. Its new cookies replace the crawl's. Resolves to { page }, or { failure }.
+// refused or missing. Its new cookies replace the crawl's. Resolves to { page }, or { failure }.
 async function renewInBrowser(url, { cookies, browser, signal }) {
+  if (!browser) return {};
   const host = new URL(url).hostname;
-  const had = forHost(cookies, host);
-  if (!browser || !had.length) return {};
-  if (!browser.loads && !browser.canRenew(hostOf(url))) {
-    return forumBrowser.needsLogin.has(hostOf(url)) ? { failure: 'waiting for you to log in' } : {};
+  const normHost = hostOf(url);
+  if (!browser.loads && !browser.canRenew(normHost)) {
+    return forumBrowser.needsLogin.has(normHost) ? { failure: 'waiting for you to log in' } : {};
   }
+  const had = forHost(cookies, host);
   let page;
   try {
     page = await browser.load(url, {
@@ -873,7 +875,7 @@ async function renewInBrowser(url, { cookies, browser, signal }) {
     console.warn(`[linkgrabber] forum browser: ${err.message}`);
     return { failure: err.message };
   }
-  const kept = cookies.filter((c) => !belongsTo(c, host));
+  const kept = cookies.filter((c) => !belongsTo(c, host) && !belongsTo(c, normHost));
   cookies.splice(0, cookies.length, ...kept, ...page.cookies);
   return { page: { url: page.url, html: page.html, userAgent: page.userAgent, warning: guestWarning(page.url, page.html, cookies) } };
 }
@@ -1024,9 +1026,15 @@ async function fetchPage(url, {
     }
     const loginGone = isLoginPage(html)
       || (isGuestPage(html) && loginCookieName(forHost(cookies, new URL(current).hostname).map((c) => c.name)));
-    if (loginGone && !browserTried) {
-      const renewed = await renewInBrowser(current, { cookies, browser, signal });
-      if (renewed.page) return renewed.page;
+    if (loginGone) {
+      if (!browserTried) {
+        const renewed = await renewInBrowser(current, { cookies, browser, signal });
+        if (renewed.page) return renewed.page;
+        browserFailure = renewed.failure || '';
+      }
+      if (browserFailure) {
+        throw new LoginRequiredError(`${new URL(current).host} wants you to log in again (${browserFailure}). Log in under Forum logins, or export fresh cookies.`);
+      }
     }
     rememberSetCookies(cookies, res, current);
     assertNotLoginPage(current, html);
@@ -1098,7 +1106,7 @@ async function crawlPages({
     ? userAgent.trim()
     : (savedUserAgent || USER_AGENT);
   const fetchOpts = {
-    cookies, fetchImpl, assertUrl, userAgent: browserUserAgent || activeUserAgent, retryBaseMs, signal, solverUrl: activeSolverUrl, directImpl, browser, route: {},
+    cookies, fetchImpl, assertUrl, userAgent: browserUserAgent || activeUserAgent, retryBaseMs, signal, solverUrl: activeSolverUrl, directImpl, browser: useSavedCookies && !cookiesText ? browser : null, route: {},
   };
 
   const pages = [];
