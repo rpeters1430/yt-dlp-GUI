@@ -374,7 +374,17 @@ export default function LinkGrabber() {
               </div>
             </div>
           )}
-          {error && <div className="alert alert-error lg-prewrap"><AlertCircle size={15} />{error}</div>}
+          {error && (
+            <div className="alert alert-error lg-prewrap">
+              <AlertCircle size={15} />
+              <span style={{ flex: 1 }}>{error}</span>
+              {/Forum logins/.test(error) && (active?.url || url.trim()) && (
+                <button type="button" className="btn-secondary small" onClick={() => onLogin(active?.url || url.trim())}>
+                  Log in
+                </button>
+              )}
+            </div>
+          )}
         </form>
       </section>
 

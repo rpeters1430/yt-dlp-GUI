@@ -231,3 +231,121 @@ test('after a login, only that forum\'s failing watches are checked', async (t) 
   await watches.recheckHost(HOST, { check: async (id) => { checked.push(id); } });
   assert.deepEqual(checked, [failing]);
 });
+
+test('expired login cookies on a guest page fail with Forum logins instead of returning guest HTML', async (t) => {
+  const { forumBrowser, linkGrabber, CRAWLER_COOKIES_FILE } = load(t);
+  saveCookies(CRAWLER_COOKIES_FILE, 'new');
+  const { launchImpl, log } = fakeBrowser([page(false)]);
+  const run = () => linkGrabber.crawl({
+    url: URL_1, mode: 'single', useSavedCookies: true, ignoreHistory: true, delayMs: 0, assertUrl: anyUrl,
+    fetchImpl: async () => new Response(page(false), { headers: { 'content-type': 'text/html' } }),
+    browser: forumBrowser.createLease({ launchImpl, assertUrl: anyUrl }),
+  });
+
+  await assert.rejects(run(), /Forum logins/);
+  assert.equal(log.launches, 1);
+  assert.equal(forumBrowser.needsLogin.has(HOST), true);
+
+  // Subsequent crawl while waiting for login also fails with Forum logins without relaunching.
+  await assert.rejects(run(), /Forum logins/);
+  assert.equal(log.launches, 1);
+});
+
+test('uploading fresh crawler cookies clears needsLogin and seedLogin overwrites stale profile cookies', async (t) => {
+  const { forumBrowser, linkGrabber } = load(t);
+  forumBrowser.needsLogin.set(HOST, Date.now());
+  assert.equal(forumBrowser.canRenew(HOST), false);
+
+  linkGrabber.saveCrawlerCookies(`${HOST}\tFALSE\t/\tTRUE\t0\txf_user\tfresh_token`);
+  assert.equal(forumBrowser.needsLogin.has(HOST), false);
+  assert.equal(forumBrowser.canRenew(HOST), true);
+
+  const setCalls = [];
+  const launchImpl = async () => ({
+    cdp: new EventEmitter(),
+    sessionId: 's',
+    userAgent: 'Browser/1',
+    page: async (method, params) => {
+      if (method === 'Network.getCookies') {
+        return { cookies: [{ name: 'xf_user', value: 'stale_token', domain: HOST, path: '/' }] };
+      }
+      if (method === 'Network.setCookie') {
+        setCalls.push(params);
+        return {};
+      }
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: { url: URL_1, ready: true, html: post('https://gofile.io/d/1') } } };
+      }
+      return {};
+    },
+    close: async () => {},
+  });
+
+  const lease = forumBrowser.createLease({ launchImpl, assertUrl: anyUrl });
+  await lease.load(URL_1, {
+    loginExpected: true,
+    seedCookies: [{ name: 'xf_user', value: 'fresh_token', domain: HOST, path: '/', secure: true, expiry: 0 }],
+  });
+  assert.equal(setCalls.some((c) => c.name === 'xf_user' && c.value === 'fresh_token'), true);
+});
+
+test('openLogin finish captures cookies from the redirected page URL', async (t) => {
+  const { forumBrowser } = load(t);
+  const getCookiesUrls = [];
+  const redirected = `https://www.${HOST}/threads/t.1/`;
+  const launchImpl = async () => ({
+    cdp: new EventEmitter(),
+    sessionId: 's',
+    userAgent: 'Browser/1',
+    page: async (method, params) => {
+      if (method === 'Network.getCookies') {
+        getCookiesUrls.push(params.urls);
+        return { cookies: [{ name: 'xf_user', value: 'me', domain: `www.${HOST}`, path: '/', expires: 4e9 }] };
+      }
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: { url: redirected, ready: true, html: page(true) } } };
+      }
+      return {};
+    },
+    close: async () => {},
+  });
+
+  const outcome = await new Promise((resolve, reject) => {
+    forumBrowser.openLogin(URL_1, { launchImpl, assertUrl: anyUrl, onEnd: resolve }).catch(reject);
+  });
+  assert.equal(outcome.ok, true);
+  assert.deepEqual(getCookiesUrls[0], [URL_1, redirected]);
+});
+
+test('renewInBrowser runs when useSavedCookies is true even with no prior cookies for that host', async (t) => {
+  const { forumBrowser, linkGrabber } = load(t);
+  const { launchImpl, log } = fakeBrowser([post('https://gofile.io/d/1')]);
+  const res = await linkGrabber.crawl({
+    url: URL_1, mode: 'single', useSavedCookies: true, ignoreHistory: true, delayMs: 0, assertUrl: anyUrl,
+    fetchImpl: guardedSite().fetchImpl,
+    browser: forumBrowser.createLease({ launchImpl, assertUrl: anyUrl }),
+  });
+  assert.equal(res.links.length, 1);
+  assert.equal(log.launches, 1);
+});
+
+test('openLogin reports navigation failures instead of hanging on a blank view', async (t) => {
+  const { forumBrowser } = load(t);
+  const launchImpl = async () => ({
+    cdp: new EventEmitter(),
+    sessionId: 's',
+    userAgent: 'Browser/1',
+    page: async (method) => {
+      if (method === 'Page.navigate') return { errorText: 'net::ERR_NAME_NOT_RESOLVED' };
+      return {};
+    },
+    close: async () => {},
+  });
+
+  const outcome = await new Promise((resolve, reject) => {
+    forumBrowser.openLogin(URL_1, { launchImpl, assertUrl: anyUrl, onEnd: resolve }).catch(reject);
+  });
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.message, /ERR_NAME_NOT_RESOLVED/);
+  assert.equal(forumBrowser.status().running, null);
+});

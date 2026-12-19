@@ -19,7 +19,7 @@ function modifiers(e) {
 }
 
 // The live view of the server's browser. Everything done on it is sent there; nothing is kept here.
-function BrowserView({ socket, url, onClose }) {
+function BrowserView({ socket, url, waitingForAuto, onClose }) {
   const [frame, setFrame] = useState(null);
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
@@ -29,13 +29,14 @@ function BrowserView({ socket, url, onClose }) {
   const lastMoveRef = useRef(0);
 
   useEffect(() => {
+    let cancelled = false;
     const onFrame = ({ data, width, height }) => {
       sizeRef.current = { width, height };
       setFrame(data);
     };
     const onState = (next) => setState(next.state);
-    const onEnd = (outcome) => onClose(outcome);
-    const onDisconnect = () => onClose({ ok: false, message: 'Connection lost; the forum browser was closed' });
+    const onEnd = (outcome) => { if (!cancelled) onClose(outcome); };
+    const onDisconnect = () => { if (!cancelled) onClose({ ok: false, message: 'Connection lost; the forum browser was closed' }); };
     socket.on('forum-browser:frame', onFrame);
     socket.on('forum-browser:state', onState);
     socket.on('forum-browser:end', onEnd);
@@ -43,10 +44,11 @@ function BrowserView({ socket, url, onClose }) {
     // Deferred, so StrictMode's mount-unmount-mount in development opens it once.
     const opening = setTimeout(() => {
       socket.emit('forum-browser:open', { url }, (answer) => {
-        if (!answer.ok) onClose({ ok: false, message: answer.error });
+        if (!cancelled && !answer.ok) onClose({ ok: false, message: answer.error });
       });
     }, 0);
     return () => {
+      cancelled = true;
       clearTimeout(opening);
       socket.off('forum-browser:frame', onFrame);
       socket.off('forum-browser:state', onState);
@@ -135,7 +137,11 @@ function BrowserView({ socket, url, onClose }) {
           onKeyUp={(e) => onKey('keyUp', e)}
           onPaste={(e) => { e.preventDefault(); send({ kind: 'text', text: e.clipboardData.getData('text') }); }}
         />
-      ) : <p className="muted small">Starting the browser…</p>}
+      ) : (
+        <p className="muted small">
+          {waitingForAuto ? 'Waiting for an active crawl to finish with the browser…' : 'Starting the browser…'}
+        </p>
+      )}
       {error && <div className="alert alert-error"><AlertCircle size={15} />{error}</div>}
       <form className="lg-browser-type" onSubmit={typeText}>
         <input
@@ -161,6 +167,7 @@ export default function ForumLogins({ request, onRequestUsed }) {
   const [status, setStatus] = useState(null);
   const [address, setAddress] = useState('');
   const [open, setOpen] = useState('');
+  const [loginError, setLoginError] = useState('');
   const panelRef = useRef(null);
 
   useEffect(() => {
@@ -172,20 +179,33 @@ export default function ForumLogins({ request, onRequestUsed }) {
 
   useEffect(() => {
     if (!request) return;
-    setOpen(request.url);
     onRequestUsed();
     requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
-  }, [request, onRequestUsed]);
+    if (status && !status.available) {
+      setLoginError('No browser is installed on this server, so cookies have to be uploaded under Crawler cookies.');
+      return;
+    }
+    if (!connected) {
+      setLoginError('Not connected to the server; wait for the connection to come back and try again.');
+      return;
+    }
+    setLoginError('');
+    setOpen(request.url);
+  }, [request, onRequestUsed, status, connected]);
 
   const handleClose = useCallback((outcome) => {
     setOpen('');
-    if (outcome) showToast(outcome.message, { error: !outcome.ok });
+    if (outcome) {
+      setLoginError(outcome.ok ? '' : outcome.message);
+      showToast(outcome.message, { error: !outcome.ok });
+    }
   }, [showToast]);
 
   function start(e) {
     e.preventDefault();
     const value = address.trim();
     if (!value) return;
+    setLoginError('');
     setOpen(/^https?:\/\//i.test(value) ? value : `https://${value}`);
     setAddress('');
   }
@@ -212,8 +232,11 @@ export default function ForumLogins({ request, onRequestUsed }) {
         cookies, gets new ones, and shuts down.
       </p>
       {!status.available && <p className="muted small">No browser is installed on this server, so cookies have to be uploaded under Crawler cookies.</p>}
+      {loginError && <div className="alert alert-error"><AlertCircle size={15} />{loginError}</div>}
 
-      {status.available && open && socket && connected && <BrowserView key={open} socket={socket} url={open} onClose={handleClose} />}
+      {status.available && open && socket && connected && (
+        <BrowserView key={open} socket={socket} url={open} waitingForAuto={status.running?.mode === 'auto'} onClose={handleClose} />
+      )}
       {status.available && !open && (
         <form className="lg-browser-type" onSubmit={start}>
           <input type="text" inputMode="url" required value={address} onChange={(e) => setAddress(e.target.value)} placeholder="forum.example" aria-label="Forum address" />
@@ -229,12 +252,12 @@ export default function ForumLogins({ request, onRequestUsed }) {
               <div className="lg-card-main">
                 <span className="lg-card-title">{site.host}</span>
                 <span className={`small ${site.needsLogin ? 'lg-error' : 'muted'}`}>
-                  {site.needsLogin ? 'Needs you to log in' : `Cookies from ${relativeTime(new Date(site.savedAt).toISOString())}`}
+                  {site.needsLogin ? 'Needs you to log in' : site.savedAt ? `Cookies from ${relativeTime(new Date(site.savedAt).toISOString())}` : 'No cookies saved'}
                 </span>
               </div>
               <span className="lg-card-actions">
                 {status.available && (
-                  <button type="button" className="btn-ghost small" disabled={Boolean(open) || !connected} onClick={() => setOpen(`https://${site.host}/`)}>
+                  <button type="button" className="btn-ghost small" disabled={Boolean(open) || !connected} onClick={() => { setLoginError(''); setOpen(`https://${site.host}/`); }}>
                     <LogIn size={14} /> Log in
                   </button>
                 )}
