@@ -272,7 +272,7 @@ button.chip.active {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent-text);
-  box-shadow: 0 0 10px rgba(0, 240, 255, 0.2);
+  box-shadow: var(--shadow-sm);
 }
 .chip .chip-count {
   font-family: var(--font-mono);
@@ -1404,7 +1404,7 @@ button.more-by-item:hover:not(:disabled) { background: none; filter: brightness(
 }
 .analyze-scan {
   position: absolute; left: 0; right: 0; top: 0; height: 40%;
-  background: linear-gradient(180deg, transparent, var(--accent-cyan-soft, rgba(0, 240, 255, 0.15)) 85%, var(--accent-cyan, var(--accent)) 100%);
+  background: linear-gradient(180deg, transparent, var(--accent-cyan-soft, var(--accent-soft)) 85%, var(--accent-cyan, var(--accent)) 100%);
   opacity: 0.55;
 }
 .analyze-steps { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }

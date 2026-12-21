@@ -1,22 +1,26 @@
 import React, { useState } from 'react';
 import { Segmented } from '../DownloadOptionsFields.jsx';
 import { SettingRow } from './DownloadsSettings.jsx';
-import { getScanlines, setScanlines } from '../../theme.js';
+import { getTheme, setTheme } from '../../theme.js';
 import { getEffectiveDensity, setDensity } from '../../density.js';
 
-// Scanline overlay and density.
+// Color mode and density.
 export default function AppearanceSettings() {
-  const [scanlines, setScanlinesState] = useState(getScanlines);
+  const [theme, setThemeState] = useState(getTheme);
   const [density, setDensityState] = useState(getEffectiveDensity);
 
   return (
     <div className="setting-rows">
-      <SettingRow label="Scanlines" description="Faint CRT lines over the whole screen">
+      <SettingRow label="Theme" description="Material 3 Expressive dark or light palette">
         <Segmented
           size="sm"
-          value={scanlines ? 'on' : 'off'}
-          onChange={(v) => { setScanlines(v === 'on'); setScanlinesState(v === 'on'); }}
-          options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+          value={theme}
+          onChange={(v) => { setTheme(v); setThemeState(v); }}
+          options={[
+            { value: 'dark', label: 'Dark' },
+            { value: 'light', label: 'Light' },
+            { value: 'system', label: 'System' },
+          ]}
         />
       </SettingRow>
       <SettingRow label="Density" description="Compact fits more rows on screen">
