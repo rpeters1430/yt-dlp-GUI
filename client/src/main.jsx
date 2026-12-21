@@ -6,7 +6,7 @@ import { initTheme } from './theme.js';
 import { initDensity } from './density.js';
 import './styles.css';
 import './components.css';
-import './cyberpunk.css';
+import './m3-expressive.css';
 
 initTheme();
 initDensity();

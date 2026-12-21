@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#07060d" />
+    <meta name="theme-color" content="#10111a" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
@@ -15,20 +15,26 @@
     <!-- Non-blocking progressive font enhancement so air-gapped/offline LAN setups never stall initial render -->
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       media="print"
       onload="this.media='all'"
     />
     <noscript>
       <link
         rel="stylesheet"
-        href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+        href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       />
     </noscript>
     <script>
       (function () {
         try {
-          document.documentElement.setAttribute('data-scanlines', localStorage.getItem('ytdlp-gui-scanlines') === 'off' ? 'off' : 'on');
+          var t = localStorage.getItem('ytdlp-gui-theme') || 'dark';
+          var resolved = t === 'system'
+            ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+            : (t === 'light' ? 'light' : 'dark');
+          document.documentElement.setAttribute('data-theme', resolved);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', resolved === 'light' ? '#f7f8fd' : '#10111a');
           var d = localStorage.getItem('ytdlp-gui-density');
           if (d === 'compact') document.documentElement.setAttribute('data-density', 'compact');
         } catch (e) {}
