@@ -14,12 +14,12 @@
   "dependencies": {
     "bcryptjs": "^3.0.0",
     "better-sqlite3": "^13.0.0",
-    "cheerio": "^1.1.2",
     "connect-sqlite3": "^0.9.18",
     "express": "^5.0.0",
     "express-rate-limit": "^8.0.0",
     "express-session": "^1.18.0",
     "node-cron": "^4.0.0",
+    "node-html-parser": "^9.0.23",
     "safe-regex2": "^5.1.1",
     "socket.io": "^4.7.5",
     "undici": "^8.0.0",

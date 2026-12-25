@@ -47,7 +47,7 @@ jobs:
         working-directory: server
         run: npm run lint
       - name: Check and install media test dependencies
-        timeout-minutes: 8
+        timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail
@@ -59,8 +59,8 @@ jobs:
           if (("${#packages[@]}" > 0)); then
             echo "Missing test dependencies: ${packages[*]}"
             export DEBIAN_FRONTEND=noninteractive
-            sudo timeout --signal=TERM --kill-after=10s 100s apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update
-            sudo timeout --signal=TERM --kill-after=10s 300s apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install --no-install-recommends -y "${packages[@]}"
+            sudo timeout --signal=TERM --kill-after=10s 120s apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
+            sudo timeout --signal=TERM --kill-after=10s 540s apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install --no-install-recommends -y "${packages[@]}"
           else
             echo "All media test dependencies are already installed; skipping apt."
           fi
@@ -135,10 +135,10 @@ jobs:
           if [ -n "$TAG_NAME" ]; then
             VERSION="${TAG_NAME#v}"
             NOTES="$RELEASE_CHANGELOG"
-          elif [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+          elif [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
             VERSION="build-${GITHUB_SHA::12}"
             NOTES=$(git log --format='- %s (%h)' "$EVENT_BEFORE..$GITHUB_SHA")
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "pull_request" ]; then
             VERSION="build-${GITHUB_SHA::12}"
             NOTES=$(git log -1 --format='- %s (%h)' "$GITHUB_SHA")
           else

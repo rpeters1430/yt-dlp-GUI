@@ -5,7 +5,7 @@
 // logic: anything a page links to is reported, grouped by host, and the user picks.
 const fs = require('fs');
 const path = require('path');
-const cheerio = require('cheerio');
+const { parse: parseHtml } = require('node-html-parser');
 const db = require('../db');
 const ytdlp = require('./ytdlp');
 const solverrProxy = require('./solverrProxy');
@@ -388,26 +388,30 @@ const QUOTE_SELECTOR = '.bbCodeBlock--quote, blockquote:not(.messageText)';
 const PAGE_CHROME = 'header, nav, footer, aside, .message-signature, .p-breadcrumbs, .block--similarContents';
 
 // Quotes go so a reply quoting the OP doesn't re-list its links; nested quotes go with them.
-function removeQuotesAndBots($, { skipQuotes, skipBots }) {
-  if (skipQuotes) $(QUOTE_SELECTOR).remove();
+function removeQuotesAndBots(root, { skipQuotes, skipBots }) {
+  if (skipQuotes) {
+    for (const el of root.querySelectorAll(QUOTE_SELECTOR)) el.remove();
+  }
   if (skipBots) {
-    $('article[data-author]')
-      .filter((_, el) => BOT_AUTHORS.has(String($(el).attr('data-author')).trim().toLowerCase()))
-      .remove();
+    for (const el of root.querySelectorAll('article[data-author]')) {
+      if (BOT_AUTHORS.has(String(el.getAttribute('data-author')).trim().toLowerCase())) {
+        el.remove();
+      }
+    }
   }
 }
 
 function stripQuotesAndBots(html, { skipQuotes = true, skipBots = true } = {}) {
-  const $ = cheerio.load(html);
-  removeQuotesAndBots($, { skipQuotes, skipBots });
-  return $.html();
+  const root = parseHtml(html);
+  removeQuotesAndBots(root, { skipQuotes, skipBots });
+  return root.toString();
 }
 
 // XenForo marks a post as data-content="post-123" (id="js-post-123" on older themes).
-function postInfo($post) {
-  const raw = $post.attr('data-content') || $post.attr('id') || '';
+function postInfo(postEl) {
+  const raw = postEl.getAttribute('data-content') || postEl.getAttribute('id') || '';
   const id = (raw.match(/post-(\d+)/) || [])[1] || '';
-  return { postId: id, author: String($post.attr('data-author') || '').trim() };
+  return { postId: id, author: String(postEl.getAttribute('data-author') || '').trim() };
 }
 
 function cleanThreadTitle(title) {
@@ -451,15 +455,15 @@ function detectMaxPage(html, currentPage = 1, baseUrl = '') {
     // No base URL: the pageNav markup above is all there is to go on
   }
   // The page navigation itself counts whatever the thread's current slug is (renamed threads).
-  const $ = cheerio.load(html);
-  $('.pageNav-page, .pageNav-page a').each((_, el) => {
-    const n = Number($(el).text().trim());
+  const root = parseHtml(html);
+  for (const el of root.querySelectorAll('.pageNav-page, .pageNav-page a')) {
+    const n = Number(el.text.trim());
     if (Number.isInteger(n) && n > 0 && n < 100000) pages.push(n);
-  });
-  $('.pageNavSimple-el--current').each((_, el) => {
-    const n = Number(($(el).text().match(/(\d+)\s*$/) || [])[1]);
+  }
+  for (const el of root.querySelectorAll('.pageNavSimple-el--current')) {
+    const n = Number((el.text.match(/(\d+)\s*$/) || [])[1]);
     if (Number.isInteger(n) && n > 0 && n < 100000) pages.push(n);
-  });
+  }
   if (!threadPath) return Math.max(...pages);
   const escaped = threadPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   for (const m of html.matchAll(new RegExp(`${escaped}/page-(\\d+)["'/?#]`, 'gi'))) {
@@ -501,28 +505,30 @@ function findNextPage(html, baseUrl) {
 // author are ''. All passwords found are also attached as `links.passwords = [...]`.
 function extractLinks(html, baseUrl, options = {}) {
   const { skipQuotes = true, skipBots = true, decodeBase64 = true } = options;
-  const $ = cheerio.load(html);
-  $('script, style, noscript, template').remove();
-  removeQuotesAndBots($, { skipQuotes, skipBots });
-  $(PAGE_CHROME).remove();
+  const root = parseHtml(html);
+  for (const el of root.querySelectorAll('script, style, noscript, template')) el.remove();
+  removeQuotesAndBots(root, { skipQuotes, skipBots });
+  for (const el of root.querySelectorAll(PAGE_CHROME)) el.remove();
 
   const pageHost = hostOf(baseUrl);
   // Only the site's own links can be redirect wrappers; an outbound link's query string
   // (e.g. ?ref=https://...) is left alone.
   const unwrapOwn = (url) => (hostOf(url) === pageHost ? unwrapRedirect(url) : url);
-  const posts = $(POST_SELECTOR).toArray();
-  const blocks = posts.length ? posts.map((el) => $(el)) : [$.root()];
+  const posts = root.querySelectorAll(POST_SELECTOR);
+  const blocks = posts.length ? posts : [root];
   const found = [];
   const allPasswords = new Set();
 
-  for (const $block of blocks) {
-    const info = posts.length ? postInfo($block) : { postId: '', author: '' };
+  for (const block of blocks) {
+    const info = posts.length ? postInfo(block) : { postId: '', author: '' };
     // A long URL used as link text is shown shortened ("https://host/d/abc..."). The href has
     // the real one; read as text it would come out as a second, broken link.
-    const $text = $block.clone();
-    $text.find('a[href]').filter((_, el) => SHORTENED_URL_TEXT.test($(el).text())).remove();
+    const textBlock = parseHtml(block.toString());
+    for (const el of textBlock.querySelectorAll('a[href]')) {
+      if (SHORTENED_URL_TEXT.test(el.text)) el.remove();
+    }
     // <wbr> and zero-width spaces only mark where a long word may wrap.
-    const markup = ($text.html() || '').replace(/<wbr[^>]*>|\u200b|\u2060|\ufeff|&#x200b;|&#x2060;|&#xfeff;/gi, '');
+    const markup = (textBlock.innerHTML || '').replace(/<wbr[^>]*>|\u200b|\u2060|\ufeff|&#x200b;|&#x2060;|&#xfeff;/gi, '');
     // Tags become spaces so "Password: abc<br>Mirror" doesn't read as one word.
     const text = decodeEntities(markup.replace(/<[^>]+>/g, ' '));
     const passwords = extractPasswords(text);
@@ -534,20 +540,20 @@ function extractLinks(html, baseUrl, options = {}) {
       found.push({ url, source, ...info, passwords });
     };
 
-    $block.find('iframe, video, audio, source, embed').each((_, el) => {
-      for (const name of ['src', 'data-src', 'data-url', 'data-video']) add(resolveUrl($(el).attr(name), baseUrl), 'embed');
-    });
+    for (const el of block.querySelectorAll('iframe, video, audio, source, embed')) {
+      for (const name of ['src', 'data-src', 'data-url', 'data-video']) add(resolveUrl(el.getAttribute(name), baseUrl), 'embed');
+    }
     // Lazy-loaded players and XenForo media wrappers keep their URL in a data attribute.
-    $block.find('[data-url], [data-src], [data-href], [data-video]').each((_, el) => {
+    for (const el of block.querySelectorAll('[data-url], [data-src], [data-href], [data-video]')) {
       for (const name of ['data-url', 'data-src', 'data-href', 'data-video']) {
-        const url = resolveUrl($(el).attr(name), baseUrl);
+        const url = resolveUrl(el.getAttribute(name), baseUrl);
         if (url) add(unwrapOwn(url), 'embed');
       }
-    });
-    $block.find('a[href]').each((_, el) => {
-      const url = resolveUrl($(el).attr('href'), baseUrl);
+    }
+    for (const el of block.querySelectorAll('a[href]')) {
+      const url = resolveUrl(el.getAttribute('href'), baseUrl);
       if (url) add(unwrapOwn(url), 'link');
-    });
+    }
 
     for (const m of text.matchAll(/https?:\/\/[^\s"'<>()[\]{}]+/gi)) {
       add(resolveUrl(m[0].replace(/[.,;:!?]+$/, ''), baseUrl), 'text');
