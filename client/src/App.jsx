@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import { api, setUnauthorizedHandler } from './api.js';
 import Login from './pages/Login.jsx';
@@ -78,6 +78,10 @@ function Shell({ user }) {
 export default function App() {
   const [user, setUser] = useState(undefined); // undefined = loading, null = logged out
   const [sessionExpired, setSessionExpired] = useState(false);
+  const userRef = useRef(user);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
 
   useEffect(() => {
     api.me().then((u) => setUser(u)).catch(() => setUser(null));
@@ -85,10 +89,8 @@ export default function App() {
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
-      setUser((prev) => {
-        if (prev) setSessionExpired(true); // only flag as "expired" if we were actually logged in
-        return null;
-      });
+      if (userRef.current) setSessionExpired(true); // only flag as "expired" if we were actually logged in
+      setUser(null);
     });
     return () => setUnauthorizedHandler(null);
   }, []);
@@ -116,7 +118,7 @@ export default function App() {
   }
 
   function handleLogout() {
-    api.logout().then(() => setUser(null));
+    api.logout().catch(() => {}).finally(() => setUser(null));
   }
 
   return (

@@ -6,7 +6,7 @@ const siteProfiles = require('../services/siteProfiles');
 const router = express.Router();
 router.use(requireAuth);
 
-const YTDLP_BIN = process.env.YTDLP_BIN || 'yt-dlp';
+const { resolveYtdlpBin } = require('../services/ytdlpPaths');
 
 const FEATURE_RULES = [
   {
@@ -55,7 +55,7 @@ function fetchExtractors() {
     if (cachedExtractors && Date.now() - cachedExtractorsTime < 3600000) {
       return resolve(cachedExtractors);
     }
-    const proc = spawn(YTDLP_BIN, ['--extractor-descriptions']);
+    const proc = spawn(resolveYtdlpBin(), ['--extractor-descriptions']);
     let stdout = '';
     proc.stdout.on('data', (d) => (stdout += d));
     proc.on('close', (code) => {

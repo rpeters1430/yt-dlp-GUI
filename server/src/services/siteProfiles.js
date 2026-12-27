@@ -1,6 +1,6 @@
 const { spawn } = require('child_process');
 
-const YTDLP_BIN = process.env.YTDLP_BIN || 'yt-dlp';
+const { resolveYtdlpBin } = require('./ytdlpPaths');
 
 // Per-site knowledge that yt-dlp's `-J` output can't tell us on its own. Everything that *can*
 // be read from the probe (formats, subtitles, chapters, live status, auth/DRM) is derived per
@@ -262,7 +262,7 @@ function refreshYtdlpFacts() {
     let stdout = '';
     let proc;
     try {
-      proc = spawn(YTDLP_BIN, ['--help']);
+      proc = spawn(resolveYtdlpBin(), ['--help']);
     } catch (_) {
       refreshInFlight = null;
       return resolve(ytdlpFacts);

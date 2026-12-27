@@ -41,7 +41,7 @@ mkdir -p "$CONFIG_DIR"
 chown -R "$PUID:$PGID" "$CONFIG_DIR"
 
 # Chown mount points only; recursively changing a media library could be very expensive.
-for dir in "${DOWNLOAD_DIR:-/downloads}" "${VIDEO_DIR:-}" "${MUSIC_DIR:-}"; do
+for dir in "${DOWNLOAD_DIR:-/downloads}" "${VIDEO_DIR:-}" "${MUSIC_DIR:-}" "${PODCAST_DIR:-}"; do
   [ -n "$dir" ] || continue
   mkdir -p "$dir"
   chown "$PUID:$PGID" "$dir"

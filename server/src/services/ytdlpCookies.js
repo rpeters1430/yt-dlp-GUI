@@ -76,11 +76,15 @@ function setTwitchAuthCookie(token) {
   const hasOtherCookies = kept.some((line) => parseCookieLine(line));
 
   if (token) {
+    const cleanToken = String(token).trim();
+    if (/[\r\n\t\0]/.test(cleanToken)) {
+      throw new Error('Twitch auth token contains invalid control characters');
+    }
     if (!kept.some((line) => line.startsWith('# Netscape'))) {
       kept.unshift('# Netscape HTTP Cookie File');
     }
     const expiry = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 365 * 5; // 5 years out
-    kept.push([TWITCH_AUTH_COOKIE_DOMAIN, 'TRUE', '/', 'TRUE', String(expiry), TWITCH_AUTH_COOKIE_NAME, token].join('\t'));
+    kept.push([TWITCH_AUTH_COOKIE_DOMAIN, 'TRUE', '/', 'TRUE', String(expiry), TWITCH_AUTH_COOKIE_NAME, cleanToken].join('\t'));
     const dir = path.dirname(COOKIES_FILE);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(COOKIES_FILE, kept.join('\n') + '\n', { mode: 0o600 });

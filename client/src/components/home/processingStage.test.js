@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { processingElapsed, isProcessingStage } from './processingStage.js';
 
 test('processing elapsed uses the persisted timestamp after reconnect', () => {
@@ -17,7 +18,7 @@ test('secondary processing cards show stage time without a fake percentage or LI
   const { createServer } = await import('vite');
   const React = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
-  const vite = await createServer({ root: new URL('../../..', import.meta.url).pathname, server: { middlewareMode: true, hmr: false }, appType: 'custom' });
+  const vite = await createServer({ root: fileURLToPath(new URL('../../..', import.meta.url)), server: { middlewareMode: true, hmr: false }, appType: 'custom' });
   try {
     const { UpNextCard } = await vite.ssrLoadModule('/src/components/home/UpNext.jsx');
     const { ToastProvider } = await vite.ssrLoadModule('/src/context/ToastContext.jsx');

@@ -5,6 +5,7 @@ import { useStaging } from '../../context/StagingContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Switch } from '../DownloadOptionsFields.jsx';
 import { getAutoAnalyzeOnPaste, setAutoAnalyzeOnPaste } from '../../prefs.js';
+import { copyText } from '../../clipboard.js';
 import SolverrProxySettings from './SolverrProxySettings.jsx';
 import PoTokenSettings from './PoTokenSettings.jsx';
 
@@ -34,6 +35,11 @@ export default function DownloadsSettings() {
   const [sleepInterval, setSleepInterval] = useState(0);
   const [impersonateTarget, setImpersonateTarget] = useState('');
   const [autoAnalyze, setAutoAnalyze] = useState(getAutoAnalyzeOnPaste);
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduleStart, setScheduleStart] = useState('23:00');
+  const [scheduleEnd, setScheduleEnd] = useState('07:00');
+  const [scheduleMode, setScheduleMode] = useState('pause');
+  const [scheduleLimitRate, setScheduleLimitRate] = useState('2M');
 
   useEffect(() => {
     api.getSettings().then((s) => {
@@ -42,6 +48,11 @@ export default function DownloadsSettings() {
       setLimitRate(s.download_limit_rate || '');
       setSleepInterval(parseInt(s.download_sleep_interval, 10) || 0);
       setImpersonateTarget(s.impersonate_target || '');
+      setScheduleEnabled(s.schedule_enabled === '1');
+      setScheduleStart(s.schedule_start || '23:00');
+      setScheduleEnd(s.schedule_end || '07:00');
+      setScheduleMode(s.schedule_mode === 'limit' ? 'limit' : 'pause');
+      setScheduleLimitRate(s.schedule_limit_rate || '2M');
     }).catch(() => {});
   }, []);
 
@@ -161,6 +172,88 @@ export default function DownloadsSettings() {
       <SettingRow label="Subtitles" description="Embed subtitles when a video has them">
         <Switch size="lg" label="Subtitles by default" checked={!!defaults.subtitles} onChange={(v) => setDefaults({ ...defaults, subtitles: v })} />
       </SettingRow>
+      <SettingRow label="Quiet hours schedule" description="Automatically pause the queue or throttle bandwidth during scheduled hours">
+        <Switch
+          size="lg"
+          label="Quiet hours schedule"
+          checked={scheduleEnabled}
+          onChange={(next) => {
+            const prev = scheduleEnabled;
+            setScheduleEnabled(next);
+            save(
+              { schedule_enabled: next ? '1' : '0' },
+              next ? `Quiet hours enabled (${scheduleStart}–${scheduleEnd})` : 'Quiet hours disabled',
+              () => setScheduleEnabled(prev)
+            );
+          }}
+        />
+      </SettingRow>
+      {scheduleEnabled && (
+        <>
+          <SettingRow label="Quiet hours window" description="24-hour local server time (supports overnight ranges like 23:00 to 07:00)">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <input
+                type="time"
+                className="value-chip"
+                value={scheduleStart}
+                aria-label="Quiet hours start"
+                onChange={(e) => {
+                  const prev = scheduleStart;
+                  const val = e.target.value;
+                  setScheduleStart(val);
+                  save({ schedule_start: val }, `Quiet hours start set to ${val}`, () => setScheduleStart(prev));
+                }}
+              />
+              <span className="muted">to</span>
+              <input
+                type="time"
+                className="value-chip"
+                value={scheduleEnd}
+                aria-label="Quiet hours end"
+                onChange={(e) => {
+                  const prev = scheduleEnd;
+                  const val = e.target.value;
+                  setScheduleEnd(val);
+                  save({ schedule_end: val }, `Quiet hours end set to ${val}`, () => setScheduleEnd(prev));
+                }}
+              />
+            </div>
+          </SettingRow>
+          <SettingRow label="During quiet hours" description="Either pause starting new queued jobs or cap per-job speed">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <select
+                className="value-chip"
+                value={scheduleMode}
+                aria-label="Quiet hours action"
+                onChange={(e) => {
+                  const prev = scheduleMode;
+                  const val = e.target.value;
+                  setScheduleMode(val);
+                  save({ schedule_mode: val }, val === 'pause' ? 'Queue will pause during quiet hours' : 'Bandwidth will be capped during quiet hours', () => setScheduleMode(prev));
+                }}
+              >
+                <option value="pause">Pause queue</option>
+                <option value="limit">Limit bandwidth</option>
+              </select>
+              {scheduleMode === 'limit' && (
+                <select
+                  className="value-chip"
+                  value={scheduleLimitRate}
+                  aria-label="Quiet hours bandwidth limit"
+                  onChange={(e) => {
+                    const prev = scheduleLimitRate;
+                    const val = e.target.value;
+                    setScheduleLimitRate(val);
+                    save({ schedule_limit_rate: val }, `Quiet hours limit set to ${val}/s`, () => setScheduleLimitRate(prev));
+                  }}
+                >
+                  {RATE_LIMITS.filter(([v]) => v !== '').map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              )}
+            </div>
+          </SettingRow>
+        </>
+      )}
       <SettingRow label="Auto-analyze on paste" description="Start analyzing as soon as links are pasted into the Home bar">
         <Switch
           size="lg"
@@ -217,7 +310,7 @@ export default function DownloadsSettings() {
             type="button"
             className="btn-ghost btn-sm"
             onClick={() => {
-              navigator.clipboard?.writeText(bookmarkletHref)
+              copyText(bookmarkletHref)
                 .then(() => toast('Copied bookmarklet URL'))
                 .catch(() => toast('Could not copy bookmarklet', { error: true }));
             }}

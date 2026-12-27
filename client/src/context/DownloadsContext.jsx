@@ -1,56 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { api } from '../api.js';
+import { applyUpdate, byQueueOrder, countStatuses, mergeList } from './downloadsState.js';
 
 const DownloadsContext = createContext(null);
-
-// The server sends every active job plus the newest finished ones, without each job's log
-// and command line (they're large). Live socket updates carry those only when they change,
-// so keep any we already have when a row is replaced.
-function keepLog(job, old) {
-  if (!old || job.log !== undefined || old.log === undefined) return job;
-  return { ...job, log: old.log, command_args: old.command_args };
-}
-
-function mergeList(prev, list) {
-  if (!Array.isArray(list)) return prev;
-  const byId = new Map(prev.map((j) => [j.id, j]));
-  return list.map((job) => keepLog(job, byId.get(job.id)));
-}
-
-// Matches the server's list size: every active job plus the newest finished ones.
-const RECENT_FINISHED_LIMIT = 200;
-const isActive = (j) => j.status === 'queued' || j.status === 'downloading';
-
-// Drops finished jobs past the limit (the list is newest first), so a dashboard left open
-// for days doesn't grow back to the whole history one update at a time.
-function pruneFinished(list, limit = RECENT_FINISHED_LIMIT) {
-  let finished = 0;
-  const kept = list.filter((j) => isActive(j) || ++finished <= limit);
-  return kept.length === list.length ? list : kept;
-}
-
-function applyUpdate(prev, job) {
-  const index = prev.findIndex((j) => j.id === job.id);
-  if (index === -1) return pruneFinished([job, ...prev]);
-  const next = prev.slice();
-  next[index] = keepLog({ ...prev[index], ...job }, prev[index]);
-  return pruneFinished(next);
-}
-
-function byQueueOrder(a, b) {
-  const byPriority = (b.priority || 0) - (a.priority || 0);
-  if (byPriority) return byPriority;
-  const ta = a.created_at || '';
-  const tb = b.created_at || '';
-  return ta < tb ? -1 : ta > tb ? 1 : 0;
-}
-
-function countStatuses(jobs) {
-  const counts = { queued: 0, downloading: 0, completed: 0, failed: 0 };
-  for (const j of jobs) counts[j.status] = (counts[j.status] || 0) + 1;
-  return counts;
-}
 
 export function DownloadsProvider({ children, isAuthenticated }) {
   const [jobs, setJobs] = useState([]);
@@ -100,14 +53,22 @@ export function DownloadsProvider({ children, isAuthenticated }) {
       return;
     }
 
+    let cancelled = false;
+    let socketSynced = false;
+
     const applyList = (list) => {
+      if (cancelled) return;
       setJobs((prev) => mergeList(prev, list));
       setLoaded(true);
     };
 
-    // Initial fetch; the socket's jobs:init carries the same list, so whichever lands first wins.
-    api.listDownloads().then(applyList).catch(() => {});
-    api.getDownloadStats().then(setCounts).catch(() => {});
+    // Initial fetch; if the socket delivers jobs:init or live updates first, keep those instead.
+    api.listDownloads().then((list) => {
+      if (!cancelled && !socketSynced) applyList(list);
+    }).catch(() => {});
+    api.getDownloadStats().then((next) => {
+      if (!cancelled && !socketSynced && next) setCounts(next);
+    }).catch(() => {});
 
     // WebSocket connection for real-time updates across all pages. jobs:init is sent again on
     // every (re)connect, so a dropped connection resyncs by itself.
@@ -116,10 +77,17 @@ export function DownloadsProvider({ children, isAuthenticated }) {
 
     socket.on('connect', () => setConnected(true));
     socket.on('disconnect', () => setConnected(false));
-    socket.on('jobs:init', (initialJobs) => applyList(initialJobs || []));
-    socket.on('jobs:counts', (next) => { if (next) setCounts(next); });
+    socket.on('jobs:init', (initialJobs) => {
+      socketSynced = true;
+      applyList(initialJobs || []);
+    });
+    socket.on('jobs:counts', (next) => {
+      socketSynced = true;
+      if (next) setCounts(next);
+    });
     socket.on('job:update', (job) => {
       if (!job || !job.id) return;
+      socketSynced = true;
       setJobs((prev) => applyUpdate(prev, job));
     });
     socket.on('analyze:progress', (event) => {
@@ -151,6 +119,7 @@ export function DownloadsProvider({ children, isAuthenticated }) {
     });
 
     return () => {
+      cancelled = true;
       socket.disconnect();
       socketRef.current = null;
       setConnected(false);

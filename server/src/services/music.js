@@ -710,6 +710,7 @@ async function enqueueMusicDownload({
     matchedInfo = await matchTrackToYouTube(track);
     youtubeUrl = matchedInfo.youtubeUrl;
   }
+  await ytdlp.assertPublicUrlResolved(youtubeUrl);
 
   const resolvedBaseDir = resolveMusicDir(musicFolder);
 

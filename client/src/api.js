@@ -60,6 +60,7 @@ export const api = {
   resumeQueue: () => request('/downloads/resume', { method: 'POST' }),
   clearFailedDownloads: () => request('/downloads/clear-failed', { method: 'POST' }),
   retryFailedDownloads: (options = {}) => request('/downloads/retry-failed', { method: 'POST', body: JSON.stringify(options) }),
+  bulkDownloadAction: (payload) => request('/downloads/bulk', { method: 'POST', body: JSON.stringify(payload) }),
   checkDuplicates: (items) => request('/downloads/check-duplicates', { method: 'POST', body: JSON.stringify({ items }) }),
   toggleDownloadProtect: (id, protectedFlag) => request(`/downloads/${id}/protect`, { method: 'PATCH', body: JSON.stringify({ protected: protectedFlag }) }),
 
@@ -111,6 +112,8 @@ export const api = {
 
   getSettings: () => request('/settings'),
   updateSettings: (payload) => request('/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  exportBackup: () => request('/settings/backup'),
+  restoreBackup: (backup) => request('/settings/restore', { method: 'POST', body: JSON.stringify(backup) }),
   getSolverrProxyStatus: () => request('/settings/solverr-proxy'),
   checkSolverrProxy: () => request('/settings/solverr-proxy/check', { method: 'POST' }),
   getPoTokenStatus: () => request('/settings/po-token'),

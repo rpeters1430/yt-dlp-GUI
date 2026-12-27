@@ -95,9 +95,21 @@ function updateYtdlp(channel) {
     const proc = spawn('pip3', args);
     let stdout = '';
     let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { proc.kill('SIGKILL'); } catch (_) {}
+      isUpdatingYtdlp = false;
+      reject(new Error('pip3 timed out while updating yt-dlp'));
+    }, 120000);
+    timer.unref?.();
     proc.stdout.on('data', (d) => (stdout += d));
     proc.stderr.on('data', (d) => (stderr += d));
     proc.on('close', (code) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
       isUpdatingYtdlp = false;
       if (code !== 0) return reject(new Error(stderr || `pip3 exited with code ${code}`));
       // A new yt-dlp can change which sites support features like --live-from-start.
@@ -105,6 +117,9 @@ function updateYtdlp(channel) {
       resolve(stdout);
     });
     proc.on('error', (err) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
       isUpdatingYtdlp = false;
       reject(err);
     });
@@ -339,6 +354,7 @@ async function getLatestFfmpegBuildIdentity() {
   const res = await fetch(ffmpegDownloadUrl(), {
     method: 'HEAD',
     headers: { 'User-Agent': 'yt-dlp-gui' },
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
     throw new Error(`Failed to check FFmpeg build (${res.status} ${res.statusText})`);
@@ -365,6 +381,7 @@ function writeInstalledFfmpegBuildIdentity(identity) {
 async function verifyFfmpegArchiveChecksum(archivePath, filename) {
   const checksumRes = await fetch(FFMPEG_CHECKSUMS_URL, {
     headers: { 'User-Agent': 'yt-dlp-gui' },
+    signal: AbortSignal.timeout(15000),
   });
   if (!checksumRes.ok) {
     throw new Error(`Failed to download FFmpeg checksums.sha256 (${checksumRes.status} ${checksumRes.statusText})`);
@@ -396,6 +413,7 @@ async function updateFfmpeg(knownIdentity = null) {
   try {
     const res = await fetch(downloadUrl, {
       headers: { 'User-Agent': 'yt-dlp-gui' },
+      signal: AbortSignal.timeout(120000),
     });
     if (!res.ok) {
       throw new Error(`Failed to download FFmpeg build (${res.status} ${res.statusText})`);
@@ -497,6 +515,7 @@ async function getLatestQuickjsVersion() {
   const res = await fetch(`${QUICKJS_RELEASES_URL}/latest`, {
     method: 'HEAD',
     headers: { 'User-Agent': 'yt-dlp-gui' },
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
     throw new Error(`Failed to check QuickJS-ng release (${res.status} ${res.statusText})`);
@@ -522,6 +541,7 @@ async function updateQuickjs(knownVersion = null) {
     const downloadUrl = `${QUICKJS_RELEASES_URL}/download/v${version}/${assetName}`;
     const res = await fetch(downloadUrl, {
       headers: { 'User-Agent': 'yt-dlp-gui' },
+      signal: AbortSignal.timeout(120000),
     });
     if (!res.ok) {
       throw new Error(`Failed to download QuickJS-ng build (${res.status} ${res.statusText})`);
@@ -538,6 +558,7 @@ async function updateQuickjs(knownVersion = null) {
     try {
       const shaRes = await fetch(`${downloadUrl}.sha256`, {
         headers: { 'User-Agent': 'yt-dlp-gui' },
+        signal: AbortSignal.timeout(15000),
       });
       if (shaRes.ok) {
         const shaText = (await shaRes.text()).trim();
@@ -637,6 +658,7 @@ async function getLatestDenoVersion() {
   const res = await fetch(`${DENO_RELEASES_URL}/latest`, {
     method: 'HEAD',
     headers: { 'User-Agent': 'yt-dlp-gui' },
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
     throw new Error(`Failed to check Deno release (${res.status} ${res.statusText})`);
@@ -664,6 +686,7 @@ async function updateDeno(knownVersion = null) {
     const downloadUrl = `${DENO_RELEASES_URL}/download/v${version}/${assetName}`;
     const res = await fetch(downloadUrl, {
       headers: { 'User-Agent': 'yt-dlp-gui' },
+      signal: AbortSignal.timeout(120000),
     });
     if (!res.ok) {
       throw new Error(`Failed to download Deno build (${res.status} ${res.statusText})`);
@@ -674,6 +697,7 @@ async function updateDeno(knownVersion = null) {
 
     const shaRes = await fetch(`${downloadUrl}.sha256sum`, {
       headers: { 'User-Agent': 'yt-dlp-gui' },
+      signal: AbortSignal.timeout(15000),
     });
     if (!shaRes.ok) {
       throw new Error(`Failed to download Deno checksum (${shaRes.status} ${shaRes.statusText})`);

@@ -203,3 +203,36 @@ test('linkgrabber thread watches can be created, edited and deleted', async (t) 
   assert.equal((await call('DELETE', `/api/linkgrabber/watches/${created.body.id}`)).status, 200);
   assert.equal((await call('DELETE', `/api/linkgrabber/watches/${created.body.id}`)).status, 404);
 });
+
+test('settings schedule validation and backup/restore round-trip', async (t) => {
+  const { call } = await startApp(t);
+  await call('POST', '/api/auth/login', { username: 'admin', password: ADMIN_PASSWORD });
+
+  assert.equal((await call('PUT', '/api/settings', { schedule_start: '99:99' })).status, 400);
+  assert.equal((await call('PUT', '/api/settings', { schedule_mode: 'invalid' })).status, 400);
+  assert.equal((await call('PUT', '/api/settings', {
+    schedule_enabled: '1',
+    schedule_start: '23:00',
+    schedule_end: '07:00',
+    schedule_mode: 'limit',
+    schedule_limit_rate: '2M',
+  })).status, 200);
+
+  await call('POST', '/api/linkgrabber/watches', { url: 'https://forum.example.com/threads/backup.1/', target: 'jdownloader', lastN: 2 });
+  const backup = await call('GET', '/api/settings/backup');
+  assert.equal(backup.status, 200);
+  assert.equal(backup.body.version, 1);
+  assert.equal(backup.body.settings.schedule_enabled, '1');
+  assert.equal(backup.body.linkgrabberWatches.length, 1);
+
+  assert.equal((await call('POST', '/api/settings/restore', { version: 99 })).status, 400);
+  const restored = await call('POST', '/api/settings/restore', {
+    ...backup.body,
+    linkgrabberWatches: [
+      ...backup.body.linkgrabberWatches,
+      { url: 'https://forum.example.com/threads/restored.2/', target: 'queue', lastN: 3 },
+    ],
+  });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.body.restored.linkgrabberWatches, 1);
+});

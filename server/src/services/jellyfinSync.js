@@ -36,7 +36,22 @@ function playlistNameForWatch(watch) {
 // Jellyfin's library mount may differ). Safe to call repeatedly — only items missing from the
 // playlist are added, and the resolved playlist ID is cached on the watch so a rename inside
 // this app doesn't create a second playlist next time.
-async function syncWatch(watchId, { config, libraryCache = null } = {}) {
+const watchLocks = new Map();
+
+function withWatchLock(watchId, fn) {
+  const previous = watchLocks.get(watchId) || Promise.resolve();
+  const run = previous.catch(() => {}).then(fn);
+  const tail = run.catch(() => {});
+  watchLocks.set(watchId, tail);
+  tail.then(() => { if (watchLocks.get(watchId) === tail) watchLocks.delete(watchId); });
+  return run;
+}
+
+function syncWatch(watchId, opts = {}) {
+  return withWatchLock(Number(watchId), () => syncWatchUnlocked(watchId, opts));
+}
+
+async function syncWatchUnlocked(watchId, { config, libraryCache = null } = {}) {
   const watch = db.prepare('SELECT * FROM watches WHERE id = ?').get(watchId);
   if (!watch) throw new Error('Watch not found');
 
@@ -86,8 +101,13 @@ async function syncWatch(watchId, { config, libraryCache = null } = {}) {
   }
 
   if (!playlistId) {
+    const ownedElsewhere = new Set(
+      db.prepare('SELECT jellyfin_playlist_id FROM watches WHERE id != ? AND jellyfin_playlist_id IS NOT NULL')
+        .all(watchId)
+        .map((r) => r.jellyfin_playlist_id)
+    );
     const found = await jellyfin.findPlaylistByName(cfg.url, cfg.apiKey, userId, playlistName);
-    if (found) {
+    if (found && !ownedElsewhere.has(found.Id)) {
       playlistId = found.Id;
       existingIds = await jellyfin.getPlaylistItemIds(cfg.url, cfg.apiKey, userId, playlistId);
     }

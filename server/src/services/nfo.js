@@ -4,6 +4,8 @@ const path = require('path');
 function escapeXml(value) {
   if (value === null || value === undefined) return '';
   return String(value)
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -191,7 +193,7 @@ async function writeShowFiles(showDir, info, fetchChannelInfo) {
 // from being written.
 async function downloadThumbnail(url, destPath, shouldWrite) {
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
     if (!res.ok) return false;
     const buf = Buffer.from(await res.arrayBuffer());
     if (shouldWrite && !shouldWrite()) return false;

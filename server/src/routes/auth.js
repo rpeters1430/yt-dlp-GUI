@@ -19,7 +19,9 @@ const loginLimiter = rateLimit({
 
 router.post('/login', loginLimiter, (req, res) => {
   const { username, password } = req.body || {};
-  if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
+  if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
+    return res.status(400).json({ error: 'Username and password required' });
+  }
 
   const user = auth.login(username, password);
   if (!user) return res.status(401).json({ error: 'Invalid credentials' });
@@ -51,11 +53,11 @@ router.get('/me', (req, res) => {
 
 router.post('/change-password', loginLimiter, auth.requireAuth, (req, res) => {
   const { currentPassword, newPassword } = req.body || {};
-  if (!newPassword || newPassword.length < 8) {
+  if (typeof newPassword !== 'string' || newPassword.length < 8) {
     return res.status(400).json({ error: 'Password must be at least 8 characters' });
   }
   // A session alone (say, a browser left signed in) must not be enough to lock the owner out.
-  if (!currentPassword || !auth.verifyPassword(req.session.userId, currentPassword)) {
+  if (typeof currentPassword !== 'string' || !currentPassword || !auth.verifyPassword(req.session.userId, currentPassword)) {
     return res.status(403).json({ error: 'Current password is incorrect' });
   }
   const newVersion = auth.changePassword(req.session.userId, newPassword);

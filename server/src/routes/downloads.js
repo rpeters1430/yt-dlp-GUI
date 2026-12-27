@@ -320,6 +320,42 @@ router.post('/retry-failed', (req, res) => {
   res.json({ retried: queue.retryFailedJobs({ transientOnly: !!transientOnly, category: category || null }) });
 });
 
+router.post('/bulk', (req, res) => {
+  const { ids, action, deleteFile } = req.body || {};
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return res.status(400).json({ error: 'ids must be a non-empty array' });
+  }
+  if (ids.length > 200) {
+    return res.status(400).json({ error: 'Too many items (max 200)' });
+  }
+  if (!['delete', 'retry', 'protect', 'unprotect'].includes(action)) {
+    return res.status(400).json({ error: 'action must be delete, retry, protect, or unprotect' });
+  }
+  const cleanIds = [...new Set(ids.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim()))];
+  let affected = 0;
+
+  if (action === 'delete') {
+    for (const id of cleanIds) {
+      if (queue.removeJob(id, { deleteFile: !!deleteFile })) affected++;
+    }
+  } else if (action === 'retry') {
+    for (const id of cleanIds) {
+      if (queue.retryJob(id)) affected++;
+    }
+  } else {
+    const flag = action === 'protect' ? 1 : 0;
+    const stmt = db.prepare('UPDATE downloads SET protected = ? WHERE id = ?');
+    for (const id of cleanIds) {
+      const info = stmt.run(flag, id);
+      if (info.changes > 0) {
+        affected++;
+        queue.announceJob(id);
+      }
+    }
+  }
+  res.json({ ok: true, affected });
+});
+
 router.post('/pause', (req, res) => {
   res.json({ ok: true, paused: queue.pauseQueue() });
 });
@@ -370,15 +406,15 @@ router.delete('/:id', (req, res) => {
 // Protects (or un-protects) a single download from the nightly auto-delete job — see
 // services/cleanup.js. Purely a flag; never touches the file itself.
 router.patch('/:id/protect', (req, res) => {
-  const download = db.prepare('SELECT * FROM downloads WHERE id = ?').get(req.params.id);
+  const download = db.prepare('SELECT id, protected FROM downloads WHERE id = ?').get(req.params.id);
   if (!download) return res.status(404).json({ error: 'Download not found' });
 
   const { protected: protectedFlag } = req.body || {};
   const next = protectedFlag !== undefined ? (protectedFlag ? 1 : 0) : (download.protected ? 0 : 1);
   db.prepare('UPDATE downloads SET protected = ? WHERE id = ?').run(next, download.id);
 
-  const updated = db.prepare('SELECT * FROM downloads WHERE id = ?').get(download.id);
-  res.json(updated);
+  queue.announceJob(download.id);
+  res.json(queue.getJobSummary(download.id));
 });
 
 module.exports = router;

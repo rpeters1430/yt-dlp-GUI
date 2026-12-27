@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Copy, Check } from 'lucide-react';
 import { api } from '../api.js';
+import { copyText } from '../clipboard.js';
 
 // The "$ yt-dlp …" command plus the log lines of one download. Job lists arrive without
 // logs, so it's fetched on open; live socket updates carry job.log, which takes over.
@@ -32,10 +33,10 @@ export default function JobLog({ job }) {
 
   function copy() {
     const text = `${command ? `$ ${command}\n` : ''}${log || ''}`;
-    navigator.clipboard.writeText(text).then(() => {
+    copyText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    }, () => {});
+    }).catch(() => {});
   }
 
   return (

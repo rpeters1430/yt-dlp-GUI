@@ -408,9 +408,11 @@ async function waitTurn(signal) {
   const before = turn;
   let release;
   turn = new Promise((resolve) => { release = resolve; });
+  let onAbort;
   const aborted = signal && new Promise((_resolve, reject) => {
-    if (signal.aborted) reject(signal.reason);
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    if (signal.aborted) return reject(signal.reason);
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
   });
   try {
     await (aborted ? Promise.race([before, aborted]) : before);
@@ -418,6 +420,8 @@ async function waitTurn(signal) {
     // Its place in the queue is held until the run before it ends.
     before.then(release);
     throw err;
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
   }
   return release;
 }
@@ -465,7 +469,7 @@ function createLease({ assertUrl, signal, launchImpl = launch } = {}) {
         await seedLogin(browser, url, seedCookies);
       }
       const captured = await loadPage(browser, url, { loginExpected, signal });
-      save(host, captured);
+      save(hostOf(captured.url || url), captured);
       loads++;
       if (loads === 1) await stop();
       console.log(`[forum-browser] ${host}: ${captured.cookies.length} cookies saved${browser ? '' : ', browser closed'}`);

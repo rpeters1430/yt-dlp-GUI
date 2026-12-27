@@ -213,6 +213,7 @@ router.post('/settings', (req, res) => {
   const { authToken, clientId } = req.body || {};
   if (authToken !== undefined) {
     if (typeof authToken !== 'string') return res.status(400).json({ error: 'authToken must be a string' });
+    if (/[\r\n\t\0]/.test(authToken)) return res.status(400).json({ error: 'authToken must not contain control characters' });
     ytdlp.setTwitchAuthCookie(authToken.trim());
   }
   if (clientId !== undefined) {

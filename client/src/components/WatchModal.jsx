@@ -268,8 +268,8 @@ export default function WatchModal({
       const data = await api.inspectWatch(target);
       if (seq !== inspectSeq.current) return;
       setInspectData(data);
-      if ((fillName || !name.trim()) && data.title) {
-        setName(data.title);
+      if (data.title) {
+        setName((prev) => (fillName || !prev.trim() ? data.title : prev));
       }
     } catch (err) {
       if (seq === inspectSeq.current) setInspectError(err.message);

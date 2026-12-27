@@ -67,6 +67,7 @@ async function scanToBoundary({ getInfo, url, knownIds, pageSize = 30, hardLimit
     const end = Math.min(start + pageSize - 1, hardLimit);
     const info = await getInfo(url, { flatPlaylist: true, playlistStart: start, playlistEnd: end });
     if (!firstInfo) firstInfo = info;
+    const rawCount = Array.isArray(info?.entries) ? info.entries.length : 0;
     const page = normalizeEntries(info);
     for (const entry of page) {
       if (seen.has(entry.id)) continue;
@@ -75,7 +76,7 @@ async function scanToBoundary({ getInfo, url, knownIds, pageSize = 30, hardLimit
       if (knownIds.has(entry.id)) boundaryReached = true;
     }
     if (boundaryReached) break;
-    if (page.length < end - start + 1) {
+    if (rawCount < end - start + 1) {
       exhausted = true;
       break;
     }

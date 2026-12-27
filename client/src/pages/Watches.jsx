@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import WatchMenu from '../components/WatchMenu.jsx';
 import { api } from '../api.js';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
@@ -48,6 +48,12 @@ export default function Watches() {
   const [addOpen, setAddOpen] = useState(false);
   const [advancedUrl, setAdvancedUrl] = useState('');
   const toast = useToast();
+  const syncMsgTimersRef = useRef({});
+  const checkAllTimerRef = useRef(null);
+  useEffect(() => () => {
+    Object.values(syncMsgTimersRef.current).forEach(clearTimeout);
+    if (checkAllTimerRef.current) clearTimeout(checkAllTimerRef.current);
+  }, []);
   const { subscribeWatchUpdates } = useDownloads();
   const [editingWatch, setEditingWatch] = useState(null);
   const [activityWatch, setActivityWatch] = useState(null); // { watch, tab }
@@ -104,7 +110,7 @@ export default function Watches() {
       const updated = await api.toggleWatch(watch.id);
       setWatches((prev) => prev.map((w) => (w.id === watch.id ? updated : w)));
     } catch (err) {
-      console.error('Failed to toggle watch:', err);
+      toast(err.message || 'Failed to update watch', 'error');
     }
   }
 
@@ -113,7 +119,7 @@ export default function Watches() {
       const updated = await api.toggleWatchCleanupExempt(watch.id);
       setWatches((prev) => prev.map((w) => (w.id === watch.id ? updated : w)));
     } catch (err) {
-      console.error('Failed to toggle cleanup exemption:', err);
+      toast(err.message || 'Failed to update cleanup exemption', 'error');
     }
   }
 
@@ -123,7 +129,7 @@ export default function Watches() {
       await api.checkWatch(watch.id);
       refresh();
     } catch (err) {
-      console.error('Failed to check watch:', err);
+      toast(err.message || 'Failed to check watch', 'error');
     } finally {
       setBusyId(null);
     }
@@ -132,6 +138,13 @@ export default function Watches() {
   useEffect(() => {
     api.getPlexSettings().then((s) => setPlexConfigured(!!(s.url && s.tokenConfigured))).catch(() => {});
   }, []);
+
+  function scheduleClearSyncMsg(watchId) {
+    clearTimeout(syncMsgTimersRef.current[watchId]);
+    syncMsgTimersRef.current[watchId] = setTimeout(() => {
+      setJellyfinSyncMsg((prev) => ({ ...prev, [watchId]: null }));
+    }, 7000);
+  }
 
   // Shares the per-watch message slot with the Jellyfin button; only one runs at a time.
   async function handleSyncPlex(watch) {
@@ -149,7 +162,7 @@ export default function Watches() {
       setJellyfinSyncMsg((prev) => ({ ...prev, [watch.id]: { text: err.message, isError: true } }));
     } finally {
       setPlexSyncBusyId(null);
-      setTimeout(() => setJellyfinSyncMsg((prev) => ({ ...prev, [watch.id]: null })), 7000);
+      scheduleClearSyncMsg(watch.id);
     }
   }
 
@@ -168,7 +181,7 @@ export default function Watches() {
       setJellyfinSyncMsg((prev) => ({ ...prev, [watch.id]: { text: err.message, isError: true } }));
     } finally {
       setJellyfinSyncBusyId(null);
-      setTimeout(() => setJellyfinSyncMsg((prev) => ({ ...prev, [watch.id]: null })), 7000);
+      scheduleClearSyncMsg(watch.id);
     }
   }
 
@@ -178,9 +191,10 @@ export default function Watches() {
       await api.checkAllWatches();
       refresh();
     } catch (err) {
-      console.error('Failed to trigger check all:', err);
+      toast(err.message || 'Failed to check watches', 'error');
     } finally {
-      setTimeout(() => setCheckingAll(false), 1200);
+      clearTimeout(checkAllTimerRef.current);
+      checkAllTimerRef.current = setTimeout(() => setCheckingAll(false), 1200);
     }
   }
 
@@ -197,15 +211,23 @@ export default function Watches() {
   async function confirmDelete() {
     const { id } = pendingDelete;
     setPendingDelete(null);
-    await api.deleteWatch(id);
-    setWatches((prev) => prev.filter((w) => w.id !== id));
+    try {
+      await api.deleteWatch(id);
+      setWatches((prev) => prev.filter((w) => w.id !== id));
+    } catch (err) {
+      toast(err.message || 'Failed to delete watch', 'error');
+    }
   }
 
   async function confirmReset() {
     const { id } = pendingReset;
     setPendingReset(null);
-    const updated = await api.resetWatchSeen(id);
-    setWatches((prev) => prev.map((w) => (w.id === id ? updated : w)));
+    try {
+      const updated = await api.resetWatchSeen(id);
+      setWatches((prev) => prev.map((w) => (w.id === id ? updated : w)));
+    } catch (err) {
+      toast(err.message || 'Failed to reset watch history', 'error');
+    }
   }
 
   // Statistics
@@ -351,6 +373,11 @@ export default function Watches() {
                     <div className="notice notice-danger">
                       Last check failed: {w.last_error}{' '}
                       <button type="button" className="btn-link" onClick={() => handleCheckNow(w)} disabled={isChecking}>Retry</button>{' · '}
+                      {/bot|cookie|sign in|login/i.test(w.last_error) && (
+                        <>
+                          <Link to="/settings?section=cookies" className="btn-link">Check cookies</Link>{' · '}
+                        </>
+                      )}
                       <button type="button" className="btn-link" onClick={() => openActivity('runs')}>View runs</button>
                     </div>
                   )}

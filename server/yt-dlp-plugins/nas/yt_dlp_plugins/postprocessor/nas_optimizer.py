@@ -131,14 +131,15 @@ def collect_subtitle_fusion(ydl, info, start_input_index):
         return [], [], []
 
     extra_inputs, extra_opts, embedded_files = [], [], []
-    for sub_idx, (lang, sub_info) in enumerate(subtitles.items()):
+    for lang, sub_info in subtitles.items():
         filepath = sub_info.get('filepath', '')
         if not filepath or not os.path.exists(filepath):
             continue
         sub_ext = sub_info.get('ext')
         if sub_ext == 'json' or (ext == 'webm' and sub_ext != 'vtt'):
             continue
-        input_idx = start_input_index + len(extra_inputs)
+        sub_idx = len(extra_inputs)
+        input_idx = start_input_index + sub_idx
         extra_inputs.append((filepath, []))
         extra_opts.extend(['-map', f'{input_idx}:0'])
         lang_code = ISO639Utils.short2long(lang) or lang

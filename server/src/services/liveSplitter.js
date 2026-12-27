@@ -151,14 +151,21 @@ async function splitRecording(filepath, chunkDurationMins, onLog = () => {}, onS
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', (d) => { segmentList += d; });
     proc.stderr.on('data', (d) => { stderr += d; });
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      resolve(code);
+    };
     proc.on('close', (code) => {
       if (code !== 0) {
         onLog(`[warning] FFmpeg segmenting warning: ${stderr.trim().split('\n').slice(-2).join(' ')}`);
       }
-      resolve(code == null ? -1 : code);
+      finish(code == null ? -1 : code);
     });
     proc.on('error', (err) => {
       onLog(`[error] FFmpeg spawn error: ${err.message}`);
+      finish(-1);
     });
   }), {
     signal,

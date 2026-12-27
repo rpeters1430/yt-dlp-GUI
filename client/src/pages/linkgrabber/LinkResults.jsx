@@ -381,9 +381,17 @@ export default function LinkResults({ crawl, onLinksChange, onWatch, onContinue,
                   <strong>{row.link.author || 'Page'}</strong>
                 </label>
                 <span className="muted">p.{row.link.page}</span>
-                {row.link.postId && result.threadUrl && (
-                  <a href={new URL(`/posts/${row.link.postId}/`, result.threadUrl).toString()} target="_blank" rel="noreferrer noopener">post #{row.link.postId}</a>
-                )}
+                {row.link.postId && result.threadUrl && (() => {
+                  try {
+                    const postUrl = new URL(`/posts/${row.link.postId}/`, result.threadUrl);
+                    if (postUrl.protocol !== 'http:' && postUrl.protocol !== 'https:') return null;
+                    return (
+                      <a href={postUrl.toString()} target="_blank" rel="noreferrer noopener">post #{row.link.postId}</a>
+                    );
+                  } catch {
+                    return null;
+                  }
+                })()}
                 {row.link.passwords?.length > 0 && (
                   <span className="lg-inline"><Key size={12} aria-label="Password" /><span className="lg-pw">{row.link.passwords.join(', ')}</span></span>
                 )}

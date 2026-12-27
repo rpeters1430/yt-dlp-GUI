@@ -8,6 +8,7 @@ import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import { useDownloads } from '../context/DownloadsContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { parseUtc, shortPath, siteName } from '../format.js';
+import { classifyFailure } from './historyHelpers.js';
 
 const FILTERS = [
   { value: 'all', label: 'All' },
@@ -19,17 +20,7 @@ const FILTERS = [
 const VALID = new Set([...FILTERS.map((f) => f.value), 'downloading']);
 const PAGE_SIZE = 50;
 
-const BOT_CHECK_RE = /Sign in to confirm you(?:'|’)re not a bot|confirm you(?:'|’)re not a bot/i;
-const AUTH_REQUIRED_RE = /Sign in to confirm your age|age[- ]restricted|inappropriate for some users|members-only content|Join this channel to get access|Private video|requires authentication|login required|HTTP Error 401/i;
-const VIDEO_UNAVAILABLE_RE = /Video unavailable|This video (?:has been removed|is no longer available|is not available)|not (?:made this video )?available in your country|blocked it (?:in your country|on copyright grounds)|copyright claim|account associated with this video has been terminated/i;
-
-export function classifyFailure(message) {
-  const text = String(message || '');
-  if (BOT_CHECK_RE.test(text)) return 'bot_check';
-  if (AUTH_REQUIRED_RE.test(text)) return 'auth_required';
-  if (VIDEO_UNAVAILABLE_RE.test(text)) return 'unavailable';
-  return 'network_or_stalled';
-}
+export { classifyFailure };
 
 const FAILURE_CATEGORY_LABELS = {
   all: 'All failures',
@@ -75,7 +66,12 @@ export default function History() {
   const [reload, setReload] = useState(0);
   const [retryingAll, setRetryingAll] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
+  const [clearCompletedOpen, setClearCompletedOpen] = useState(false);
   const [clearChoice, setClearChoice] = useState({ failed: true, deleted: true, completed: false, olderThanDays: '' });
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [pendingBulkDelete, setPendingBulkDelete] = useState(false);
+  const [bulkDeleteFiles, setBulkDeleteFiles] = useState(false);
   const { failedCount } = useDownloads();
   const toast = useToast();
 
@@ -86,6 +82,7 @@ export default function History() {
 
   function chooseFilter(value) {
     setExpandedId(null);
+    setSelectedIds(new Set());
     setFailureCategory('all');
     setParams(value === 'all' ? {} : { status: value }, { replace: true });
   }
@@ -135,14 +132,22 @@ export default function History() {
     const shouldDeleteFile = !!(hasFile && deleteDiskFile);
     setPendingDelete(null);
     setDeleteDiskFile(false);
-    await api.deleteDownload(id, { deleteFile: shouldDeleteFile });
-    setJobs((prev) => prev.filter((j) => j.id !== id));
-    setTotal((t) => Math.max(0, t - 1));
+    try {
+      await api.deleteDownload(id, { deleteFile: shouldDeleteFile });
+      setJobs((prev) => prev.filter((j) => j.id !== id));
+      setTotal((t) => Math.max(0, t - 1));
+    } catch (err) {
+      toast(err.message || 'Failed to delete download', 'error');
+    }
   }
 
   async function handleToggleProtect(job) {
-    const updated = await api.toggleDownloadProtect(job.id, !job.protected);
-    setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, ...updated } : j)));
+    try {
+      const updated = await api.toggleDownloadProtect(job.id, !job.protected);
+      setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, ...updated } : j)));
+    } catch (err) {
+      toast(err.message || 'Failed to update protection', 'error');
+    }
   }
 
   async function handleRetry(job) {
@@ -188,9 +193,65 @@ export default function History() {
     }
   }
 
+  async function handleClearCompleted() {
+    setClearCompletedOpen(false);
+    try {
+      const { hidden } = await api.clearHistory({ statuses: ['completed'], olderThanDays: 0 });
+      toast(hidden ? `Cleared ${hidden} completed download${hidden === 1 ? '' : 's'} from History` : 'No completed downloads to clear');
+      setSelectedIds(new Set());
+      setExpandedId(null);
+      setReload((n) => n + 1);
+    } catch (err) {
+      toast(err.message || 'Failed to clear completed history', { error: true });
+    }
+  }
+
+  function toggleSelect(id) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    if (displayedJobs.length === 0) return;
+    const allSelected = displayedJobs.every((j) => selectedIds.has(j.id));
+    if (allSelected) setSelectedIds(new Set());
+    else setSelectedIds(new Set(displayedJobs.map((j) => j.id)));
+  }
+
+  async function handleBulkAction(action, { deleteFile = false } = {}) {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    setPendingBulkDelete(false);
+    setBulkDeleteFiles(false);
+    try {
+      const { affected } = await api.bulkDownloadAction({ ids, action, deleteFile });
+      const labels = {
+        delete: `Removed ${affected}`,
+        retry: `Queued ${affected} again`,
+        protect: `Protected ${affected}`,
+        unprotect: `Unprotected ${affected}`,
+      };
+      toast(labels[action] || `Updated ${affected}`);
+      setSelectedIds(new Set());
+      setReload((n) => n + 1);
+    } catch (err) {
+      toast(err.message || 'Bulk action failed', { error: true });
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   const clearCount = ['completed', 'failed', 'deleted'].filter((s) => clearChoice[s]).length;
 
   const displayedJobs = jobs;
+  const selectedJobs = displayedJobs.filter((j) => selectedIds.has(j.id));
+  const selectedHasFiles = selectedJobs.some((j) => j.status === 'completed' && !!j.filepath);
+  const selectedHasFailed = selectedJobs.some((j) => j.status === 'failed');
 
   return (
     <>
@@ -224,6 +285,11 @@ export default function History() {
         <button type="button" className="btn-ghost btn-sm" onClick={() => setClearOpen(true)} title="Clear old entries from History">
           <Trash2 size={14} /> Clear history
         </button>
+        {statusFilter === 'completed' && total > 0 && (
+          <button type="button" className="btn-secondary btn-sm" onClick={() => setClearCompletedOpen(true)} title="Hide all completed entries from History without deleting files">
+            Clear completed
+          </button>
+        )}
         {statusFilter === 'failed' && total > 0 && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {failureStats.unavailable > 0 && failureCategory === 'all' && (
@@ -284,9 +350,45 @@ export default function History() {
         </p>
       ) : (
         <div className="rows">
+          {selectedIds.size > 0 && (
+            <div className="toolbar" style={{ padding: '8px 12px', background: 'var(--surface-2)', border: '1px solid var(--border-strong)', borderRadius: 6, marginBottom: 8 }}>
+              <label className="checkbox-label small" style={{ marginRight: 'auto' }}>
+                <input
+                  type="checkbox"
+                  checked={displayedJobs.length > 0 && displayedJobs.every((j) => selectedIds.has(j.id))}
+                  onChange={toggleSelectAll}
+                />
+                <span>{selectedIds.size} selected</span>
+              </label>
+              {selectedHasFailed && (
+                <button type="button" className="btn-secondary btn-sm" disabled={bulkBusy} onClick={() => handleBulkAction('retry')}>
+                  Retry selected
+                </button>
+              )}
+              <button type="button" className="btn-ghost btn-sm" disabled={bulkBusy} onClick={() => handleBulkAction('protect')}>
+                Protect
+              </button>
+              <button type="button" className="btn-ghost btn-sm" disabled={bulkBusy} onClick={() => handleBulkAction('unprotect')}>
+                Unprotect
+              </button>
+              <button type="button" className="btn-danger btn-sm" disabled={bulkBusy} onClick={() => { setBulkDeleteFiles(false); setPendingBulkDelete(true); }}>
+                Delete selected
+              </button>
+              <button type="button" className="btn-ghost btn-sm" disabled={bulkBusy} onClick={() => setSelectedIds(new Set())}>
+                Cancel
+              </button>
+            </div>
+          )}
           {displayedJobs.map((job) => (
             <div key={job.id} className="history-item">
               <div className="row">
+                <input
+                  type="checkbox"
+                  checked={selectedIds.has(job.id)}
+                  onChange={() => toggleSelect(job.id)}
+                  aria-label={`Select ${job.title || job.url}`}
+                  style={{ flexShrink: 0 }}
+                />
                 <Art src={job.thumbnail} className="row-thumb history-thumb" />
                 <div className="row-main">
                   <div className="row-title">{job.title || job.url}</div>
@@ -398,6 +500,38 @@ export default function History() {
             Make this automatic in <Link to="/settings?section=history">Settings → History &amp; database</Link>.
           </span>
         </div>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={clearCompletedOpen}
+        title="Clear completed downloads"
+        message="Hide all completed downloads from History? Downloaded files, Library items, and podcast feeds stay untouched."
+        confirmLabel="Clear completed"
+        onCancel={() => setClearCompletedOpen(false)}
+        onConfirm={handleClearCompleted}
+      />
+
+      <ConfirmDialog
+        open={pendingBulkDelete}
+        title="Delete selected downloads"
+        message={`Delete ${selectedIds.size} selected item${selectedIds.size === 1 ? '' : 's'} from history?`}
+        confirmLabel={selectedHasFiles && bulkDeleteFiles ? 'Delete rows & files' : 'Delete selected'}
+        onCancel={() => {
+          setPendingBulkDelete(false);
+          setBulkDeleteFiles(false);
+        }}
+        onConfirm={() => handleBulkAction('delete', { deleteFile: bulkDeleteFiles })}
+      >
+        {selectedHasFiles && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, fontSize: '0.88rem', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={bulkDeleteFiles}
+              onChange={(e) => setBulkDeleteFiles(e.target.checked)}
+            />
+            <span>Also delete downloaded files and sidecars from disk</span>
+          </label>
+        )}
       </ConfirmDialog>
 
       <ConfirmDialog

@@ -86,7 +86,11 @@ function mapPath(remotePath, mappings) {
     if ((remote === from || remote.startsWith(`${from}/`)) && (!best || from.length > slashes(best.from).length)) best = m;
   }
   if (!best) return path.resolve(remote);
-  return path.resolve(slashes(best.to) + remote.slice(slashes(best.from).length));
+  const base = path.resolve(slashes(best.to));
+  const resolved = path.resolve(slashes(best.to) + remote.slice(slashes(best.from).length));
+  const rel = path.relative(base, resolved);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return resolved;
 }
 
 function getConfig() {

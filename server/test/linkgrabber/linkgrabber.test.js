@@ -441,3 +441,14 @@ test('changing a watch\'s thread forgets what was known about the old one', asyn
   assert.equal(moved.lastMaxPage, 0);
   assert.equal(moved.lastCheckedAt, null);
 });
+
+test('thread watches filter links by includePattern and excludePattern regexes', async (t) => {
+  const { watches } = load(t);
+  const { offline } = site({
+    [THREAD]: post(1, '<a href="https://gofile.io/d/1080p-full">a</a> <a href="https://gofile.io/d/1080p-sample">b</a> <a href="https://gofile.io/d/720p-full">c</a>'),
+  });
+  assert.throws(() => watches.createWatch({ url: THREAD, includePattern: '[' }), /regular expression/);
+  const w = watches.createWatch({ url: THREAD, lastN: 1, includePattern: '1080p', excludePattern: 'sample' });
+  const res = await watches.checkWatch(w.id, { crawlOptions: offline });
+  assert.equal(res.found, 1);
+});

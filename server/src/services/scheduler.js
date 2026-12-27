@@ -34,15 +34,17 @@ async function checkAllWatches({ force = false } = {}) {
     const now = Date.now();
 
     for (const watch of watches) {
-      if (!force && watch.last_checked_at) {
-        const lastCheckedMs = new Date(watch.last_checked_at + 'Z').getTime();
-        const intervalMs = (watch.check_interval_mins || 30) * 60 * 1000;
+      const fresh = db.prepare('SELECT * FROM watches WHERE id = ?').get(watch.id);
+      if (!fresh || !fresh.enabled) continue;
+      if (!force && fresh.last_checked_at) {
+        const lastCheckedMs = new Date(fresh.last_checked_at + 'Z').getTime();
+        const intervalMs = (fresh.check_interval_mins || 30) * 60 * 1000;
         if (now - lastCheckedMs < intervalMs) {
           continue; // Not due yet
         }
       }
       try {
-        await checkWatch(watch, { manual: force });
+        await checkWatch(fresh, { manual: force });
       } catch (_) {
         // Recorded on the watch's run and logged by the service; keep checking the others.
       }
@@ -52,10 +54,24 @@ async function checkAllWatches({ force = false } = {}) {
   }
 }
 
+let lastSchedulePaused = null;
+
 function start() {
   // Tick every 5 minutes to evaluate watches whose check_interval_mins has elapsed
   cron.schedule('*/5 * * * *', () => {
     checkAllWatches({ force: false }).catch((e) => console.error('[scheduler] Run failed:', e.message));
+  });
+  // Tick every minute so quiet-hours schedule transitions resume queued downloads promptly
+  cron.schedule('* * * * *', () => {
+    try {
+      const q = require('./queue');
+      const nowPaused = q.isSchedulePaused ? q.isSchedulePaused() : false;
+      if (lastSchedulePaused !== null && lastSchedulePaused !== nowPaused) {
+        q.emitCounts?.();
+        if (!nowPaused) q.processNext?.();
+      }
+      lastSchedulePaused = nowPaused;
+    } catch (_) {}
   });
 }
 

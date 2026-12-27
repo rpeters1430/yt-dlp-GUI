@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Database, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Database, CheckCircle2, AlertCircle, Download, Upload } from 'lucide-react';
 import { api } from '../../api.js';
 import { formatBytes } from '../../format.js';
 import ConfirmDialog from '../ConfirmDialog.jsx';
@@ -15,6 +15,7 @@ export default function HistorySettings() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [confirmCompact, setConfirmCompact] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState(null);
 
   async function loadStats() {
     setStats(await api.getDatabaseStats());
@@ -62,6 +63,52 @@ export default function HistorySettings() {
       setMessage(result.savedBytes > 0
         ? `Database compacted: ${formatBytes(result.savedBytes)} freed.`
         : 'Database compacted. It was already as small as it gets.');
+    });
+  }
+
+  function handleExportBackup() {
+    run(async () => {
+      const backup = await api.exportBackup();
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ytdlp-gui-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setMessage(`Exported ${backup.watches.length} watch(es) and ${backup.linkgrabberWatches.length} thread watch(es).`);
+    });
+  }
+
+  function handleSelectBackupFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    setError('');
+    setMessage('');
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || ''));
+        if (!parsed || parsed.version !== 1) throw new Error('Unrecognized backup format (expected version 1 JSON)');
+        setPendingRestore(parsed);
+      } catch (err) {
+        setError(err.message || 'Could not read backup file');
+      }
+    };
+    reader.onerror = () => setError('Failed to read backup file');
+    reader.readAsText(file);
+  }
+
+  function handleConfirmRestore() {
+    const data = pendingRestore;
+    setPendingRestore(null);
+    if (!data) return;
+    run(async () => {
+      const { restored } = await api.restoreBackup(data);
+      setMessage(`Restored ${restored.settings} setting(s), ${restored.watches} watch(es), and ${restored.linkgrabberWatches} thread watch(es).`);
     });
   }
 
@@ -158,10 +205,35 @@ export default function HistorySettings() {
             then compact here to hand the space back to the disk.
           </span>
 
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <strong style={{ fontSize: '0.92rem' }}>Configuration &amp; Watch Backup</strong>
+            <span className="muted small">
+              Export settings, channel/playlist Watches, and LinkGrabber thread watches to JSON (credentials, cookies, and API keys are excluded).
+            </span>
+            <div className="options-row" style={{ marginTop: 4 }}>
+              <button type="button" className="btn-secondary" onClick={handleExportBackup} disabled={busy}>
+                <Download size={14} /> Export backup
+              </button>
+              <label className="btn-ghost" style={{ cursor: busy ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Upload size={14} /> Restore backup…
+                <input type="file" accept=".json,application/json" onChange={handleSelectBackupFile} disabled={busy} hidden />
+              </label>
+            </div>
+          </div>
+
           {message && <div className="alert alert-success"><CheckCircle2 size={15} />{message}</div>}
           {error && <div className="alert alert-error"><AlertCircle size={15} />{error}</div>}
         </div>
       )}
+      <ConfirmDialog
+        open={!!pendingRestore}
+        title="Restore backup?"
+        message={`Restore ${Object.keys(pendingRestore?.settings || {}).length} setting(s) and add any new watches from ${(pendingRestore?.watches || []).length} channel watch(es) and ${(pendingRestore?.linkgrabberWatches || []).length} thread watch(es)? Existing watches with the same URL are kept as-is.`}
+        confirmLabel="Restore"
+        danger={false}
+        onCancel={() => setPendingRestore(null)}
+        onConfirm={handleConfirmRestore}
+      />
       <ConfirmDialog
         open={confirmCompact}
         title="Compact the database?"

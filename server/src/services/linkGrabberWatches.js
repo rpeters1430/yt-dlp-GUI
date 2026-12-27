@@ -42,6 +42,8 @@ function toApi(row) {
     packagePerPage: !!row.package_per_page,
     hostersOnly: !!row.hosters_only,
     linkTypes: row.link_types || '',
+    includePattern: row.include_pattern || '',
+    excludePattern: row.exclude_pattern || '',
     autostart: row.autostart !== undefined ? !!row.autostart : true,
     lastMaxPage: row.last_max_page || 0,
     enabled: !!row.enabled,
@@ -99,6 +101,16 @@ function toColumns(input, { partial }) {
     if (input[field] !== undefined) cols[col] = input[field] ? 1 : 0;
   }
   if (input.linkTypes !== undefined) cols.link_types = String(input.linkTypes || '').trim();
+  for (const [field, col] of [['includePattern', 'include_pattern'], ['excludePattern', 'exclude_pattern']]) {
+    if (input[field] !== undefined) {
+      const pattern = String(input[field] || '').trim();
+      if (pattern.length > 500) throw new WatchInputError(`${field} is too long (max 500 characters)`);
+      if (pattern) {
+        try { new RegExp(pattern, 'i'); } catch { throw new WatchInputError(`${field} must be a valid regular expression`); }
+      }
+      cols[col] = pattern;
+    }
+  }
   if (input.lastMaxPage !== undefined) cols.last_max_page = Math.max(0, parseInt(input.lastMaxPage, 10) || 0);
   return cols;
 }
@@ -145,8 +157,17 @@ function matchesType(host, type) {
 function wantedLink(watch, types, link) {
   if (!link.isNew) return false;
   // Naming link types is more specific than "file hosts only", so it decides alone.
-  if (types.length) return types.some((t) => matchesType(String(link.host || '').toLowerCase(), t));
-  return !watch.hosters_only || link.hoster;
+  const typeMatch = types.length
+    ? types.some((t) => matchesType(String(link.host || '').toLowerCase(), t))
+    : (!watch.hosters_only || link.hoster);
+  if (!typeMatch) return false;
+  if (watch.include_pattern) {
+    try { if (!new RegExp(watch.include_pattern, 'i').test(link.url)) return false; } catch { /* ignore invalid */ }
+  }
+  if (watch.exclude_pattern) {
+    try { if (new RegExp(watch.exclude_pattern, 'i').test(link.url)) return false; } catch { /* ignore invalid */ }
+  }
+  return true;
 }
 
 // The links this report-only watch hasn't reported yet; they count as reported from now on.

@@ -175,7 +175,8 @@ function parseTorrentBuffer(buf) {
 
 function escapeXml(unsafe) {
   if (unsafe == null) return '';
-  return String(unsafe).replace(/[<>&'"]/g, (c) => {
+  // eslint-disable-next-line no-control-regex
+  return String(unsafe).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').replace(/[<>&'"]/g, (c) => {
     switch (c) {
       case '<': return '&lt;';
       case '>': return '&gt;';
@@ -660,7 +661,11 @@ async function handleDownloadAdd({ type = 'album', id, artist, album, track = nu
 
   const existing = db.prepare('SELECT * FROM lidarr_tasks WHERE hash = ?').get(hash);
   if (existing) {
-    return { ok: existing.status !== 'failed', hash, existing: true };
+    if (existing.status === 'failed') {
+      db.prepare('DELETE FROM lidarr_tasks WHERE hash = ?').run(hash);
+    } else {
+      return { ok: true, hash, existing: true };
+    }
   }
 
   let albumDetails = null;
@@ -1092,6 +1097,7 @@ async function testConnection(rawUrl, rawApiKey) {
   const targetKey = (rawApiKey !== undefined ? rawApiKey : config.apiKey || '').trim();
 
   if (!targetUrl) throw new Error('Lidarr URL is required');
+  if (!/^https?:\/\//i.test(targetUrl)) throw new Error('Lidarr URL must start with http:// or https://');
   if (!targetKey) throw new Error('Lidarr API Key is required');
 
   const controller = new AbortController();

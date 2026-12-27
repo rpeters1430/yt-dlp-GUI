@@ -28,7 +28,7 @@ function restore(filepath) {
 // Drops the set-aside file once its replacement is saved. Also called for ordinary downloads,
 // to clean up after a server restart in the middle of a re-download.
 function discard(filepath) {
-  if (!filepath || !fs.existsSync(filepath)) return;
+  if (!filepath) return;
   fs.rmSync(filepath + SUFFIX, { force: true });
 }
 

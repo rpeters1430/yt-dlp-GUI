@@ -302,3 +302,32 @@ test('POST /check-duplicates matches completed downloads by URL or video ID', as
   assert.equal(res.body.duplicates['https://youtu.be/aaaaaaaaaaa'].id, 'done');
   assert.equal(res.body.duplicates['https://youtu.be/aaaaaaaaaaa'].title, 'Done');
 });
+
+test('POST /bulk protects, unprotects, retries, and deletes selected downloads', async (t) => {
+  const { q, call, settle } = await startApp(t);
+  insertJob(q.db, { id: 'c1', status: 'completed', url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa' });
+  insertJob(q.db, { id: 'f1', status: 'failed', url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb' });
+
+  assert.equal((await call('POST', '/bulk', { ids: [], action: 'protect' })).status, 400);
+  assert.equal((await call('POST', '/bulk', { ids: ['c1'], action: 'nope' })).status, 400);
+
+  const prot = await call('POST', '/bulk', { ids: ['c1'], action: 'protect' });
+  assert.equal(prot.status, 200);
+  assert.equal(prot.body.affected, 1);
+  assert.equal(q.queue.getJobSummary('c1').protected, 1);
+
+  const unprot = await call('POST', '/bulk', { ids: ['c1'], action: 'unprotect' });
+  assert.equal(unprot.status, 200);
+  assert.equal(q.queue.getJobSummary('c1').protected, 0);
+
+  const ret = await call('POST', '/bulk', { ids: ['f1'], action: 'retry' });
+  assert.equal(ret.status, 200);
+  assert.equal(ret.body.affected, 1);
+  await waitFor(() => q.queue.getJob('f1').status === 'completed', { label: 'bulk retried job to finish' });
+  await settle();
+
+  const del = await call('POST', '/bulk', { ids: ['c1', 'f1'], action: 'delete' });
+  assert.equal(del.status, 200);
+  assert.equal(del.body.affected, 2);
+  assert.equal(q.queue.getJob('c1'), undefined);
+});

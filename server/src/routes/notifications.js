@@ -61,7 +61,11 @@ router.put('/settings', (req, res) => {
 router.post('/test', async (req, res) => {
   const { url, format } = req.body || {};
   const overrides = {};
-  if (url) overrides.url = String(url).trim();
+  if (url !== undefined) {
+    const trimmed = String(url).trim();
+    if (!trimmed) return res.status(400).json({ error: 'Webhook URL is required' });
+    overrides.url = trimmed;
+  }
   if (format) overrides.format = format;
   try {
     await notify.sendTest(overrides);

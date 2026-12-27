@@ -161,7 +161,9 @@ async function computeCleanupPlan() {
     const reasons = [];
 
     if (config.ageEnabled) {
-      const ageDays = (now - new Date(d.created_at + 'Z').getTime()) / (1000 * 60 * 60 * 24);
+      const ts = String(d.created_at || '');
+      const normalizedTs = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(ts) ? ts : `${ts}Z`;
+      const ageDays = (now - new Date(normalizedTs).getTime()) / (1000 * 60 * 60 * 24);
       if (ageDays >= config.ageDays) reasons.push(`older than ${config.ageDays}d`);
     }
     if (playedBasenames) {
@@ -325,7 +327,8 @@ function runDbMaintenance({ maxRunsPerWatch = 100, maxRunAgeDays = 30 } = {}) {
         const q = require('./queue');
         active = q.getActiveCount ? q.getActiveCount() : 0;
       } catch (_) {}
-      if (active === 0) {
+      const downloadingRow = db.prepare("SELECT COUNT(*) AS count FROM downloads WHERE status = 'downloading'").get();
+      if (active === 0 && (!downloadingRow || downloadingRow.count === 0)) {
         db.pragma('wal_checkpoint(TRUNCATE)');
         walCheckpointed = true;
       }
@@ -337,27 +340,35 @@ function runDbMaintenance({ maxRunsPerWatch = 100, maxRunAgeDays = 30 } = {}) {
   return { prunedRuns, expiredSessions, walCheckpointed, history };
 }
 
+let runningCleanup = null;
+
 async function runCleanup() {
-  const config = getCleanupConfig();
-  if (!config.ageEnabled && !config.jellyfinEnabled && !config.plexEnabled) {
-    runDbMaintenance();
-    console.log('[cleanup] Auto-delete is disabled, skipping run');
-    return { deleted: 0, checked: 0, kept: 0 };
-  }
-
-  const plan = await computeCleanupPlan();
-  console.log(`[cleanup] Nightly run starting: ${plan.toDelete.length} to delete, ${plan.toKeep.length} protected, ${plan.checked} evaluated`);
-
-  let deleted = 0;
-  for (const item of plan.toDelete) {
-    if (deleteDownloadFile(item.id, item.filepath, item.title, item.matchedReasons.join(', '))) {
-      deleted++;
+  if (runningCleanup) return runningCleanup;
+  runningCleanup = (async () => {
+    const config = getCleanupConfig();
+    if (!config.ageEnabled && !config.jellyfinEnabled && !config.plexEnabled) {
+      runDbMaintenance();
+      console.log('[cleanup] Auto-delete is disabled, skipping run');
+      return { deleted: 0, checked: 0, kept: 0 };
     }
-  }
 
-  runDbMaintenance();
-  console.log(`[cleanup] Nightly run finished: ${deleted} file(s) deleted`);
-  return { deleted, checked: plan.checked, kept: plan.toKeep.length };
+    const plan = await computeCleanupPlan();
+    console.log(`[cleanup] Nightly run starting: ${plan.toDelete.length} to delete, ${plan.toKeep.length} protected, ${plan.checked} evaluated`);
+
+    let deleted = 0;
+    for (const item of plan.toDelete) {
+      if (deleteDownloadFile(item.id, item.filepath, item.title, item.matchedReasons.join(', '))) {
+        deleted++;
+      }
+    }
+
+    runDbMaintenance();
+    console.log(`[cleanup] Nightly run finished: ${deleted} file(s) deleted`);
+    return { deleted, checked: plan.checked, kept: plan.toKeep.length };
+  })().finally(() => {
+    runningCleanup = null;
+  });
+  return runningCleanup;
 }
 
 function start() {

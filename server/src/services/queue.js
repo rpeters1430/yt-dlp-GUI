@@ -95,12 +95,52 @@ function resumeQueue() {
   return setQueuePaused(false);
 }
 
+function parseHHMM(str) {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(str || '').trim());
+  if (!m) return null;
+  return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+}
+
+function getScheduleConfig() {
+  const rows = db.prepare("SELECT key, value FROM settings WHERE key IN ('schedule_enabled', 'schedule_start', 'schedule_end', 'schedule_mode', 'schedule_limit_rate')").all();
+  const map = {};
+  for (const r of rows) map[r.key] = r.value;
+  return {
+    enabled: map.schedule_enabled === '1',
+    start: map.schedule_start || '23:00',
+    end: map.schedule_end || '07:00',
+    mode: map.schedule_mode === 'limit' ? 'limit' : 'pause',
+    limitRate: (map.schedule_limit_rate || '2M').trim(),
+  };
+}
+
+function isInQuietHours(now = new Date(), cfg = getScheduleConfig()) {
+  if (!cfg.enabled) return false;
+  const startMin = parseHHMM(cfg.start);
+  const endMin = parseHHMM(cfg.end);
+  if (startMin === null || endMin === null || startMin === endMin) return false;
+  const currentMin = now.getHours() * 60 + now.getMinutes();
+  return startMin < endMin
+    ? (currentMin >= startMin && currentMin < endMin)
+    : (currentMin >= startMin || currentMin < endMin);
+}
+
+function isSchedulePaused(now = new Date()) {
+  const cfg = getScheduleConfig();
+  return cfg.enabled && cfg.mode === 'pause' && isInQuietHours(now, cfg);
+}
+
 function getRateAndSleepSettings() {
   const rows = db.prepare("SELECT key, value FROM settings WHERE key IN ('download_limit_rate', 'download_sleep_interval')").all();
   const map = {};
   for (const r of rows) map[r.key] = r.value;
+  let limitRate = (map.download_limit_rate || '').trim();
+  const sched = getScheduleConfig();
+  if (sched.enabled && sched.mode === 'limit' && sched.limitRate && isInQuietHours(new Date(), sched)) {
+    limitRate = sched.limitRate;
+  }
   return {
-    limitRate: (map.download_limit_rate || '').trim(),
+    limitRate,
     sleepInterval: parseInt(map.download_sleep_interval || '0', 10) || 0,
   };
 }
@@ -224,7 +264,15 @@ function searchJobs({ status, q, limit, offset, category = 'all' } = {}) {
 
 // Count of jobs per status across the whole history, for the dashboard's stat cards.
 function getStatusCounts() {
-  const counts = { queued: 0, downloading: 0, completed: 0, failed: 0, paused: isQueuePaused() };
+  const counts = {
+    queued: 0,
+    downloading: 0,
+    completed: 0,
+    failed: 0,
+    paused: isQueuePaused(),
+    schedulePaused: isSchedulePaused(),
+    quietHoursActive: isInQuietHours(),
+  };
   for (const row of db.prepare('SELECT status, COUNT(*) AS c FROM downloads GROUP BY status').all()) {
     counts[row.status] = row.c;
   }
@@ -367,7 +415,7 @@ function startJob(job, usesSlot) {
 }
 
 function processNext() {
-  if (isQueuePaused()) return;
+  if (isQueuePaused() || isSchedulePaused()) return;
   // A job waiting for a scheduled broadcast can sit idle for hours or days, and must be
   // running when the stream starts — so it never waits for (or holds) a download slot.
   const waiting = db.prepare(`SELECT * FROM downloads WHERE status = 'queued' AND ${WAIT_FOR_LIVE_SQL}`).all();
@@ -452,7 +500,7 @@ async function runJob(job, signal) {
         appendLog(`Resolving metadata...`);
         updateJob(job.id, { stage: 'Fetching metadata…', log: logLines.join('\n') });
         // Reuses the Analyze dialog's probe when the job was enqueued right after it.
-        const info = await ytdlp.getInfo(job.url, { reuseRecent: true });
+        const info = await ytdlp.getInfo(job.url, { reuseRecent: true, signal });
         title = info.title || null;
         thumbnail = info.thumbnail || null;
         extractor = info.extractor || null;
@@ -597,8 +645,13 @@ async function runJob(job, signal) {
           retried = await runDownload(opts);
           return retried;
         } finally {
-          if (!retried || retried.stoppedByUser) staleOutput.restore(stale);
-          else staleOutput.discard(stale);
+          if (!retried || retried.stoppedByUser) {
+            try { staleOutput.restore(stale); } catch (restoreErr) {
+              appendLog(`WARNING: Couldn't restore the previous file: ${restoreErr.message}`);
+            }
+          } else {
+            staleOutput.discard(stale);
+          }
         }
       }
     };
@@ -993,5 +1046,5 @@ module.exports = {
   init, enqueue, createQueuedJob, startQueuedJobs, setWatchItemListener, listJobs, searchJobs, getStatusCounts,
   getJobLog, getJob, getJobSummary, listColumns, announceJob, stopJob, removeJob, retryJob, retryFailedJobs,
   clearFailedJobs, announceList, findCompletedDuplicates, getActiveCount, getMaxConcurrent, processNext, MAX_CONCURRENT_LIMIT,
-  measureDownloadSize, hasSidecarPoster, isQueuePaused, pauseQueue, resumeQueue, prioritizeJob, broadcast,
+  measureDownloadSize, hasSidecarPoster, isQueuePaused, isSchedulePaused, isInQuietHours, pauseQueue, resumeQueue, prioritizeJob, emitCounts, broadcast,
 };

@@ -23,8 +23,8 @@ const apiKeyLimiter = rateLimit({
 
 // Helper to determine the host URL from request
 function getHostUrl(req) {
-  const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-  const host = req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000';
+  const protocol = req.protocol || 'http';
+  const host = req.get('host') || 'localhost:3000';
   return `${protocol}://${host}`;
 }
 

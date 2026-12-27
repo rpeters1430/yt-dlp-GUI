@@ -34,7 +34,7 @@ async function jellyfinRequest(baseUrl, apiKey, requestPath, { method = 'GET', b
 
   let res;
   try {
-    res = await fetch(url, init);
+    res = await fetch(url, { ...init, signal: AbortSignal.timeout(15000) });
   } catch (err) {
     throw new Error(`Could not reach Jellyfin at ${normBase}: ${err.message}`, { cause: err });
   }
@@ -100,7 +100,7 @@ async function fetchPlayedBasenames(baseUrl, apiKey, userId) {
   const items = (data && data.Items) || [];
   const basenames = new Set();
   for (const item of items) {
-    if (item.Path) basenames.add(path.basename(item.Path));
+    if (item.Path) basenames.add(path.basename(String(item.Path).replace(/\\/g, '/')));
   }
   return basenames;
 }
@@ -137,7 +137,7 @@ async function getLibraryItemsByBasename(baseUrl, apiKey, userId, { includeAudio
   const items = (data && data.Items) || [];
   const map = new Map();
   for (const item of items) {
-    if (item.Path && item.Id) map.set(path.basename(item.Path), item.Id);
+    if (item.Path && item.Id) map.set(path.basename(String(item.Path).replace(/\\/g, '/')), item.Id);
   }
   return map;
 }

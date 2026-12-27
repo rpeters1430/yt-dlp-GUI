@@ -63,32 +63,52 @@ function fetchWithCurlCffi(targetUrl, { headers = {}, cookies = [], signal, time
     // The container only has python3; PYTHON_BIN is the same override audio tagging uses.
     const python = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
     const py = spawn(python, [PY_SCRIPT], { windowsHide: true });
+    const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
     let stdout = '';
     let stderr = '';
+    let settled = false;
+    const finish = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      fn(arg);
+    };
+    const timer = setTimeout(() => {
+      try { py.kill(); } catch (_) {}
+      finish(reject, new Error(`curl_cffi timed out after ${timeout + 15}s`));
+    }, (timeout + 15) * 1000);
+    timer.unref?.();
     const onAbort = () => {
-      py.kill();
-      reject(signal.reason);
+      try { py.kill(); } catch (_) {}
+      finish(reject, signal.reason);
     };
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    py.stdout.on('data', (d) => { stdout += d; });
-    py.stderr.on('data', (d) => { stderr += d; });
+    py.stdout.on('data', (d) => {
+      stdout += d;
+      if (Buffer.byteLength(stdout) > MAX_OUTPUT_BYTES) {
+        try { py.kill(); } catch (_) {}
+        finish(reject, new Error('curl_cffi output exceeded 10 MB limit'));
+      }
+    });
+    py.stderr.on('data', (d) => {
+      if (stderr.length < 65536) stderr += d;
+    });
 
     py.on('error', (err) => {
-      signal?.removeEventListener('abort', onAbort);
-      reject(new Error(`Failed to spawn python for curl_cffi: ${err.message}`));
+      finish(reject, new Error(`Failed to spawn python for curl_cffi: ${err.message}`));
     });
 
     py.on('close', (code) => {
-      signal?.removeEventListener('abort', onAbort);
       if (code !== 0) {
-        return reject(new Error(stderr.trim() || `curl_cffi exited with code ${code}`));
+        return finish(reject, new Error(stderr.trim() || `curl_cffi exited with code ${code}`));
       }
       try {
         const result = JSON.parse(stdout);
-        resolve(result);
+        finish(resolve, result);
       } catch (err) {
-        reject(new Error(`Invalid JSON from curl_cffi: ${stdout.slice(0, 200)}`));
+        finish(reject, new Error(`Invalid JSON from curl_cffi: ${stdout.slice(0, 200)}`));
       }
     });
 

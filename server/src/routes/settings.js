@@ -34,6 +34,11 @@ const ALLOWED_SETTINGS_KEYS = new Set([
   'solverr_proxy_url',
   'pot_provider_mode',
   'pot_provider_url',
+  'schedule_enabled',
+  'schedule_start',
+  'schedule_end',
+  'schedule_mode',
+  'schedule_limit_rate',
 ]);
 
 function saveSetting(key, value) {
@@ -139,11 +144,17 @@ router.get('/ytdlp/version', async (req, res) => {
   }
 });
 
+function hasActiveDownloads() {
+  if (queue.getActiveCount && queue.getActiveCount() > 0) return true;
+  const row = db.prepare("SELECT COUNT(*) AS count FROM downloads WHERE status = 'downloading'").get();
+  return !!(row && row.count > 0);
+}
+
 // Upgrades yt-dlp via pip. `channel` picks stable (latest release) or nightly (pre-release
 // master builds); see ytdlp.updateYtdlp for how that maps to the pip invocation.
 router.post('/ytdlp/update', async (req, res) => {
   const channel = req.body && req.body.channel === 'nightly' ? 'nightly' : 'stable';
-  if (queue.getActiveCount && queue.getActiveCount() > 0) {
+  if (hasActiveDownloads()) {
     return res.status(409).json({ error: 'Cannot update yt-dlp while downloads are active. Please wait for them to complete.' });
   }
   try {
@@ -158,7 +169,7 @@ router.post('/ytdlp/update', async (req, res) => {
 });
 
 router.post('/ffmpeg/update', async (req, res) => {
-  if (queue.getActiveCount && queue.getActiveCount() > 0) {
+  if (hasActiveDownloads()) {
     return res.status(409).json({ error: 'Cannot update FFmpeg while downloads are active. Please wait for them to complete.' });
   }
   try {
@@ -170,7 +181,7 @@ router.post('/ffmpeg/update', async (req, res) => {
 });
 
 router.post('/quickjs/update', async (req, res) => {
-  if (queue.getActiveCount && queue.getActiveCount() > 0) {
+  if (hasActiveDownloads()) {
     return res.status(409).json({ error: 'Cannot update QuickJS while downloads are active. Please wait for them to complete.' });
   }
   try {
@@ -183,7 +194,7 @@ router.post('/quickjs/update', async (req, res) => {
 
 // Installs Deno if it's missing, otherwise replaces it with the latest release.
 router.post('/deno/update', async (req, res) => {
-  if (queue.getActiveCount && queue.getActiveCount() > 0) {
+  if (hasActiveDownloads()) {
     return res.status(409).json({ error: 'Cannot update Deno while downloads are active. Please wait for them to complete.' });
   }
   try {
@@ -224,6 +235,11 @@ router.get('/', (req, res) => {
   settings.solverr_proxy_url = solverrProxy.maskProxyUrl(settings.solverr_proxy_url || '');
   settings.pot_provider_mode = poToken.MODES.has(settings.pot_provider_mode) ? settings.pot_provider_mode : 'off';
   settings.pot_provider_url = settings.pot_provider_url || '';
+  settings.schedule_enabled = settings.schedule_enabled === '1' ? '1' : '0';
+  settings.schedule_start = /^\d{2}:\d{2}$/.test(settings.schedule_start || '') ? settings.schedule_start : '23:00';
+  settings.schedule_end = /^\d{2}:\d{2}$/.test(settings.schedule_end || '') ? settings.schedule_end : '07:00';
+  settings.schedule_mode = settings.schedule_mode === 'limit' ? 'limit' : 'pause';
+  settings.schedule_limit_rate = settings.schedule_limit_rate || '2M';
   res.json(settings);
 });
 
@@ -259,6 +275,40 @@ router.put('/', (req, res) => {
     videoFolder[1] = videoFolder[1] == null ? '' : String(videoFolder[1]).trim();
     const folderError = outputTemplate.validateVideoFolder(videoFolder[1]);
     if (folderError) return res.status(400).json({ error: folderError });
+  }
+
+  const musicFolder = entries.find(([key]) => key === 'music_folder');
+  if (musicFolder) {
+    musicFolder[1] = musicFolder[1] == null ? '' : String(musicFolder[1]).trim();
+    const folderError = outputTemplate.validateVideoFolder(musicFolder[1]);
+    if (folderError) return res.status(400).json({ error: folderError.replace('Video folder', 'Music folder') });
+  }
+
+  const musicFormat = entries.find(([key]) => key === 'music_format');
+  if (musicFormat) {
+    const fmt = String(musicFormat[1] || '').trim().toLowerCase();
+    const allowedFormats = new Set(['mp3', 'm4a', 'flac', 'opus', 'ogg', 'wav']);
+    if (!allowedFormats.has(fmt)) {
+      return res.status(400).json({ error: 'music_format must be mp3, m4a, flac, opus, ogg, or wav' });
+    }
+    musicFormat[1] = fmt;
+  }
+
+  const musicQuality = entries.find(([key]) => key === 'music_quality');
+  if (musicQuality) {
+    const q = String(musicQuality[1] || '').trim();
+    if (!/^(?:\d{2,3}k?|\d+)$/i.test(q)) {
+      return res.status(400).json({ error: 'music_quality must be a valid bitrate/quality like 320k or 0' });
+    }
+    musicQuality[1] = q;
+  }
+
+  const liveChunkMins = entries.find(([key]) => key === 'default_live_chunk_mins');
+  if (liveChunkMins) {
+    const mins = Number(liveChunkMins[1]);
+    if (!Number.isInteger(mins) || mins < 0 || mins > 1440) {
+      return res.status(400).json({ error: 'default_live_chunk_mins must be a whole number from 0 to 1440' });
+    }
   }
 
   const limitRate = entries.find(([key]) => key === 'download_limit_rate');
@@ -315,6 +365,32 @@ router.put('/', (req, res) => {
     }
   }
 
+  const schedEnabled = entries.find(([key]) => key === 'schedule_enabled');
+  if (schedEnabled) {
+    schedEnabled[1] = schedEnabled[1] === true || schedEnabled[1] === '1' || schedEnabled[1] === 1 ? '1' : '0';
+  }
+  for (const timeKey of ['schedule_start', 'schedule_end']) {
+    const entry = entries.find(([key]) => key === timeKey);
+    if (entry) {
+      const val = String(entry[1] || '').trim();
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
+        return res.status(400).json({ error: `${timeKey} must be HH:MM (24-hour)` });
+      }
+      entry[1] = val;
+    }
+  }
+  const schedMode = entries.find(([key]) => key === 'schedule_mode');
+  if (schedMode && schedMode[1] !== 'pause' && schedMode[1] !== 'limit') {
+    return res.status(400).json({ error: 'schedule_mode must be pause or limit' });
+  }
+  const schedRate = entries.find(([key]) => key === 'schedule_limit_rate');
+  if (schedRate) {
+    schedRate[1] = String(schedRate[1] || '').trim();
+    if (schedRate[1] && !/^\d+(?:\.\d+)?[KMGkmg]?$/.test(schedRate[1])) {
+      return res.status(400).json({ error: 'schedule_limit_rate must be a valid rate like 2M or 500K' });
+    }
+  }
+
   const upsert = db.prepare(`
     INSERT INTO settings (key, value) VALUES (?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
@@ -323,8 +399,11 @@ router.put('/', (req, res) => {
     for (const [key, value] of rows) upsert.run(key, String(value));
   });
   tx(entries);
-  // A higher limit can start queued downloads right away.
-  if (concurrency) queue.processNext();
+  // A higher limit or schedule change can start queued downloads right away.
+  if (concurrency || schedEnabled || schedMode || entries.some(([k]) => k === 'schedule_start' || k === 'schedule_end')) {
+    queue.processNext();
+    queue.emitCounts?.();
+  }
   if (proxyMode || proxyUrl) solverrProxy.check();
   // The last cookie test ran with the old PO-token setup, so its IP answer no longer applies.
   if (potMode || potUrl) cookieCheck.clearLastResult();
@@ -343,6 +422,129 @@ router.get('/solverr-proxy', (req, res) => {
 // Re-probes the proxy now instead of waiting for the next periodic check.
 router.post('/solverr-proxy/check', async (req, res) => {
   res.json(await solverrProxy.check());
+});
+
+router.get('/backup', (req, res) => {
+  const rows = db.prepare(`SELECT key, value FROM settings WHERE key IN (${[...ALLOWED_SETTINGS_KEYS].map(() => '?').join(', ')})`)
+    .all(...ALLOWED_SETTINGS_KEYS);
+  const settings = {};
+  for (const r of rows) {
+    if (r.key === 'solverr_proxy_url') continue;
+    settings[r.key] = r.value;
+  }
+
+  const watches = db.prepare('SELECT * FROM watches ORDER BY id ASC').all().map((w) => {
+    const copy = { ...w };
+    delete copy.id;
+    delete copy.jellyfin_playlist_id;
+    delete copy.plex_playlist_id;
+    delete copy.last_checked_at;
+    delete copy.last_status;
+    delete copy.last_error;
+    return copy;
+  });
+
+  const linkgrabberWatches = db.prepare('SELECT * FROM linkgrabber_watches ORDER BY id ASC').all().map((w) => {
+    const copy = { ...w };
+    delete copy.id;
+    delete copy.last_checked_at;
+    delete copy.last_crawl_id;
+    delete copy.last_new_count;
+    delete copy.last_error;
+    delete copy.last_max_page;
+    return copy;
+  });
+
+  res.json({
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    settings,
+    watches,
+    linkgrabberWatches,
+  });
+});
+
+router.post('/restore', (req, res) => {
+  const backup = req.body;
+  if (!backup || typeof backup !== 'object' || backup.version !== 1) {
+    return res.status(400).json({ error: 'Invalid backup file (expected version 1 JSON)' });
+  }
+
+  const settingsObj = backup.settings && typeof backup.settings === 'object' ? backup.settings : {};
+  const settingEntries = Object.entries(settingsObj)
+    .filter(([key]) => ALLOWED_SETTINGS_KEYS.has(key) && key !== 'solverr_proxy_url');
+  for (const [key, val] of settingEntries) {
+    if (key === 'output_template' && String(val || '').trim()) {
+      const err = outputTemplate.validateTemplate(String(val));
+      if (err) return res.status(400).json({ error: `Invalid output_template in backup: ${err}` });
+    }
+    if ((key === 'video_folder' || key === 'music_folder') && val) {
+      const err = outputTemplate.validateVideoFolder(String(val));
+      if (err) return res.status(400).json({ error: `Invalid ${key} in backup: ${err}` });
+    }
+  }
+
+  const watchesList = Array.isArray(backup.watches) ? backup.watches : [];
+  const lgList = Array.isArray(backup.linkgrabberWatches) ? backup.linkgrabberWatches : [];
+
+  let restoredSettings = 0;
+  let restoredWatches = 0;
+  let restoredLgWatches = 0;
+
+  const upsertSetting = db.prepare(`
+    INSERT INTO settings (key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `);
+  const watchCols = new Set(db.prepare('PRAGMA table_info(watches)').all().map((c) => c.name));
+  watchCols.delete('id');
+  watchCols.delete('jellyfin_playlist_id');
+  watchCols.delete('plex_playlist_id');
+  watchCols.delete('last_checked_at');
+  watchCols.delete('last_status');
+  watchCols.delete('last_error');
+  const existingWatch = db.prepare('SELECT id FROM watches WHERE url = ?');
+  const lgCols = new Set(db.prepare('PRAGMA table_info(linkgrabber_watches)').all().map((c) => c.name));
+  lgCols.delete('id');
+  lgCols.delete('last_checked_at');
+  lgCols.delete('last_crawl_id');
+  lgCols.delete('last_new_count');
+  lgCols.delete('last_error');
+  lgCols.delete('last_max_page');
+  const existingLg = db.prepare('SELECT id FROM linkgrabber_watches WHERE url = ?');
+
+  db.transaction(() => {
+    for (const [key, val] of settingEntries) {
+      upsertSetting.run(key, String(val ?? ''));
+      restoredSettings++;
+    }
+    for (const w of watchesList) {
+      if (!w || typeof w.url !== 'string' || !/^https?:\/\//i.test(w.url.trim())) continue;
+      if (existingWatch.get(w.url.trim())) continue;
+      const entries = Object.entries(w).filter(([k, v]) => watchCols.has(k) && v !== undefined);
+      if (entries.length === 0) continue;
+      const colsSql = entries.map(([k]) => `"${k}"`).join(', ');
+      const placeholders = entries.map(() => '?').join(', ');
+      db.prepare(`INSERT INTO watches (${colsSql}) VALUES (${placeholders})`).run(...entries.map(([, v]) => v));
+      restoredWatches++;
+    }
+    for (const lw of lgList) {
+      if (!lw || typeof lw.url !== 'string' || !/^https?:\/\//i.test(lw.url.trim())) continue;
+      if (existingLg.get(lw.url.trim())) continue;
+      const entries = Object.entries(lw).filter(([k, v]) => lgCols.has(k) && v !== undefined);
+      if (entries.length === 0) continue;
+      const colsSql = entries.map(([k]) => `"${k}"`).join(', ');
+      const placeholders = entries.map(() => '?').join(', ');
+      db.prepare(`INSERT INTO linkgrabber_watches (${colsSql}) VALUES (${placeholders})`).run(...entries.map(([, v]) => v));
+      restoredLgWatches++;
+    }
+  })();
+
+  queue.processNext();
+  queue.emitCounts?.();
+  res.json({
+    ok: true,
+    restored: { settings: restoredSettings, watches: restoredWatches, linkgrabberWatches: restoredLgWatches },
+  });
 });
 
 module.exports = router;

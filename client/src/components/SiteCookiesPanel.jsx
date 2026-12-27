@@ -44,6 +44,7 @@ export default function SiteCookiesPanel({ site, status, description, onChange }
 
   function handleFile(e) {
     const file = e.target.files && e.target.files[0];
+    e.target.value = '';
     if (!file) return;
     setFileName(file.name);
     setError('');

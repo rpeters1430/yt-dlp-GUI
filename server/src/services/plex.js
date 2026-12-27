@@ -19,7 +19,7 @@ async function plexRequest(baseUrl, token, requestPath, { method = 'GET' } = {})
 
   let res;
   try {
-    res = await fetch(url, { method, headers: getHeaders(token) });
+    res = await fetch(url, { method, headers: getHeaders(token), signal: AbortSignal.timeout(15000) });
   } catch (err) {
     throw new Error(`Could not reach Plex at ${normBase}: ${err.message}`, { cause: err });
   }

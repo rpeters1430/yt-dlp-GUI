@@ -151,7 +151,7 @@ router.delete('/browser/:host', (req, res) => {
 // the result.
 router.post('/crawl', (req, res) => {
   const {
-    url, mode, maxPages, startPage, endPage, lastN, skipQuotes, skipBots, decodeBase64, ignoreHistory, cookies, useSavedCookies, userAgent, solverUrl,
+    url, mode, maxPages, startPage, endPage, lastN, skipQuotes, skipBots, decodeBase64, ignoreHistory, cookies, useSavedCookies, userAgent,
   } = req.body || {};
   if (!url || typeof url !== 'string' || !validHttpUrl(url.trim())) return res.status(400).json({ error: 'A valid http(s) url is required' });
   if (cookies !== undefined && typeof cookies !== 'string') return res.status(400).json({ error: 'cookies must be cookies.txt text' });
@@ -170,8 +170,15 @@ router.post('/crawl', (req, res) => {
     cookiesText: cookies || '',
     useSavedCookies: !!useSavedCookies,
   };
-  if (typeof userAgent === 'string' && userAgent.trim()) crawlOptions.userAgent = userAgent.trim();
-  if (typeof solverUrl === 'string' && solverUrl.trim()) crawlOptions.solverUrl = solverUrl.trim();
+  if (userAgent !== undefined) {
+    if (typeof userAgent !== 'string') return res.status(400).json({ error: 'userAgent must be a string' });
+    const trimmedUa = userAgent.trim();
+    const hasControlChars = [...trimmedUa].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f);
+    if (trimmedUa.length > 500 || hasControlChars) {
+      return res.status(400).json({ error: 'userAgent must be a single line of at most 500 characters' });
+    }
+    if (trimmedUa) crawlOptions.userAgent = trimmedUa;
+  }
 
   const { id } = crawls.startCrawl(crawlOptions);
   res.status(202).json({ id });

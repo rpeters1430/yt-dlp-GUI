@@ -36,7 +36,11 @@ function validateTemplate(template) {
     return 'Template must be relative to the downloads folder (no leading / or drive letter)';
   }
   const literal = t.replace(/%\([^)]*\)[-#0 +]*\d*(?:\.\d+)?[a-zA-Z]/g, 'X');
-  if (literal.split(/[/\\]/).some((segment) => segment.trim() === '..')) {
+  const collapsed = t.replace(/%\([^)]*\)[-#0 +]*\d*(?:\.\d+)?[a-zA-Z]/g, '');
+  if (
+    literal.split(/[/\\]/).some((segment) => segment.trim() === '..')
+    || collapsed.split(/[/\\]/).some((segment) => segment.trim() === '..')
+  ) {
     return 'Template must not contain ".." path segments';
   }
   if (!/%\(ext\)s$/.test(t)) return 'Template must end with .%(ext)s so files keep their extension';
@@ -60,6 +64,9 @@ function validateVideoFolder(folder) {
   const f = folder.trim();
   if (f.length > MAX_TEMPLATE_LENGTH) return `Video folder is too long (max ${MAX_TEMPLATE_LENGTH} characters)`;
   if (/[\0\r\n%]/.test(f)) return 'Video folder must be a plain single-line path (no % fields)';
+  if (f && !path.isAbsolute(f) && f.split(/[/\\]/).some((segment) => segment.trim() === '..')) {
+    return 'Relative folder must not contain ".." path segments';
+  }
   return null;
 }
 

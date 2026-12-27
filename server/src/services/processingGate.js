@@ -81,6 +81,7 @@ function createProcessingGate(limit = 1) {
         resolve({
           port: server.address().port, token,
           close: () => new Promise(done => {
+            listener = null;
             for (const socket of sockets) socket.destroy();
             server.close(done);
           }),

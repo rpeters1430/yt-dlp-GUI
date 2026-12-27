@@ -13,7 +13,7 @@ const TARGETS = [
 ];
 const INTERVALS = [[30, 'Every 30 min'], [60, 'Every hour'], [180, 'Every 3 hours'], [360, 'Every 6 hours'], [720, 'Every 12 hours'], [1440, 'Daily']];
 const COMMON_HOSTS = ['bunkr', 'gofile', 'pixeldrain', 'mega'];
-const EMPTY = { url: '', title: '', lastN: 2, intervalMins: 360, target: 'jdownloader', hostersOnly: true, linkTypes: '', autostart: true, packagePerPage: true };
+const EMPTY = { url: '', title: '', lastN: 2, intervalMins: 360, target: 'jdownloader', hostersOnly: true, linkTypes: '', includePattern: '', excludePattern: '', autostart: true, packagePerPage: true };
 
 const targetLabel = (id) => TARGETS.find((t) => t.id === id)?.label || id;
 const intervalLabel = (mins) => INTERVALS.find(([m]) => m === mins)?.[1] || `Every ${mins} min`;
@@ -66,7 +66,7 @@ export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl, onLogin
   function edit(w) {
     setForm({
       id: w.id, url: w.url, title: w.title, lastN: w.lastN, intervalMins: w.intervalMins, target: w.target, hostersOnly: w.hostersOnly,
-      linkTypes: w.linkTypes, autostart: w.autostart, packagePerPage: w.packagePerPage,
+      linkTypes: w.linkTypes, includePattern: w.includePattern || '', excludePattern: w.excludePattern || '', autostart: w.autostart, packagePerPage: w.packagePerPage,
     });
     requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
@@ -174,6 +174,24 @@ export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl, onLogin
             </span>
           </label>
           <label className="field-label">
+            Include URLs (regex)
+            <input
+              type="text"
+              value={form.includePattern || ''}
+              onChange={update('includePattern')}
+              placeholder="e.g. 1080p|flac (optional)"
+            />
+          </label>
+          <label className="field-label">
+            Exclude URLs (regex)
+            <input
+              type="text"
+              value={form.excludePattern || ''}
+              onChange={update('excludePattern')}
+              placeholder="e.g. sample|trailer (optional)"
+            />
+          </label>
+          <label className="field-label">
             Pages to check (last couple)
             <input
               type="number"
@@ -238,6 +256,8 @@ export default function ThreadWatches({ draft, onDraftUsed, onOpenCrawl, onLogin
                     <span className="watch-badge">Last {w.lastN} p. + new</span>
                     <span className="watch-badge">{targetLabel(w.target)}{w.autostart ? ' (Auto)' : ''}</span>
                     {w.linkTypes ? <span className="watch-badge watch-badge-types">{w.linkTypes}</span> : (w.hostersOnly ? <span className="watch-badge">File hosts</span> : null)}
+                    {w.includePattern && <span className="watch-badge">+{w.includePattern}</span>}
+                    {w.excludePattern && <span className="watch-badge">-{w.excludePattern}</span>}
                   </div>
                   <span className="muted small">
                     {w.checking ? 'Checking now…' : w.lastCheckedAt ? `Checked ${relativeTime(w.lastCheckedAt)}: ${w.lastNewCount ?? 0} new` : 'Not checked yet'}

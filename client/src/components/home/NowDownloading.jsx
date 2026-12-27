@@ -5,6 +5,7 @@ import { isProcessingStage } from './processingStage.js';
 import JobLog from '../JobLog.jsx';
 import ConfirmDialog from '../ConfirmDialog.jsx';
 import { api } from '../../api.js';
+import { useToast } from '../../context/ToastContext.jsx';
 import { formatDuration, parseUtc, siteName } from '../../format.js';
 import { useNow } from '../../hooks/useNow.js';
 import { smoothDownloadStats } from './downloadStats.js';
@@ -79,6 +80,7 @@ function useSmoothedStats(job) {
 export default function NowDownloading({ job, onRemoved }) {
   const [showLog, setShowLog] = useState(false);
   const [confirm, setConfirm] = useState(null);
+  const toast = useToast();
   const elapsed = useLiveElapsed(job || {});
   const smoothedStats = useSmoothedStats(job);
 
@@ -147,7 +149,9 @@ export default function NowDownloading({ job, onRemoved }) {
         onCancel={() => setConfirm(null)}
         onConfirm={() => {
           setConfirm(null);
-          api.deleteDownload(job.id).then(() => onRemoved?.(job.id)).catch(() => {});
+          api.deleteDownload(job.id).then(() => onRemoved?.(job.id)).catch((err) => {
+            toast(err.message || 'Failed to remove download', 'error');
+          });
         }}
       />
       <ConfirmDialog
@@ -158,7 +162,9 @@ export default function NowDownloading({ job, onRemoved }) {
         onCancel={() => setConfirm(null)}
         onConfirm={() => {
           setConfirm(null);
-          api.stopDownload(job.id).catch(() => {});
+          api.stopDownload(job.id).catch((err) => {
+            toast(err.message || 'Failed to stop recording', 'error');
+          });
         }}
       />
     </section>

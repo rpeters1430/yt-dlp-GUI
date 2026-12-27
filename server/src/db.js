@@ -213,6 +213,8 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_linkgrabber_history_canonical ON linkgra
 ensureColumn('linkgrabber_watches', 'link_types', "TEXT DEFAULT ''");
 ensureColumn('linkgrabber_watches', 'autostart', "INTEGER DEFAULT 1");
 ensureColumn('linkgrabber_watches', 'last_max_page', "INTEGER DEFAULT 0");
+ensureColumn('linkgrabber_watches', 'include_pattern', "TEXT DEFAULT ''");
+ensureColumn('linkgrabber_watches', 'exclude_pattern', "TEXT DEFAULT ''");
 ensureColumn('downloads', 'quality', 'TEXT');
 ensureColumn('downloads', 'container', "TEXT DEFAULT 'mp4'");
 ensureColumn('downloads', 'sub_langs', 'TEXT');

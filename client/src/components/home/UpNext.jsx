@@ -88,7 +88,9 @@ export function UpNextCard({ job, onRemoved }) {
         onCancel={() => setConfirm(null)}
         onConfirm={() => {
           setConfirm(null);
-          api.deleteDownload(job.id).then(() => onRemoved?.(job.id)).catch(() => {});
+          api.deleteDownload(job.id).then(() => onRemoved?.(job.id)).catch((err) => {
+            toast(err.message || 'Failed to remove download', 'error');
+          });
         }}
       />
       <ConfirmDialog
@@ -100,7 +102,10 @@ export function UpNextCard({ job, onRemoved }) {
         onConfirm={() => {
           setConfirm(null);
           setStopping(true);
-          api.stopDownload(job.id).catch(() => setStopping(false));
+          api.stopDownload(job.id).catch((err) => {
+            setStopping(false);
+            toast(err.message || 'Failed to stop recording', 'error');
+          });
         }}
       />
     </div>

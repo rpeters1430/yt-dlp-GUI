@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const db = require('../db');
+const ytdlp = require('./ytdlp');
 
 const FEED_EPISODE_LIMIT = 300;
 const ARTWORK_NAMES = ['cover.jpg', 'folder.jpg', 'cover.png', 'folder.png'];
@@ -222,11 +223,27 @@ async function writeShowArtwork(watchId, showDir, { fetchImpl = fetch } = {}) {
   if (!watch || !watch.thumbnail || !/^https?:\/\//i.test(watch.thumbnail)) return false;
   artworkInProgress.add(showDir);
   try {
-    const res = await fetchImpl(watch.thumbnail, { signal: AbortSignal.timeout(15000) });
-    if (!res.ok) return false;
-    const type = String(res.headers.get('content-type') || '');
-    const name = /png/i.test(type) ? 'cover.png' : 'cover.jpg';
-    fs.writeFileSync(path.join(showDir, name), Buffer.from(await res.arrayBuffer()));
+    let current = watch.thumbnail;
+    let res;
+    for (let redirects = 0; redirects <= 3; redirects++) {
+      await ytdlp.assertPublicUrlResolved(current);
+      res = await fetchImpl(current, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
+      if (![301, 302, 303, 307, 308].includes(res.status)) break;
+      const location = res.headers.get('location');
+      if (res.body) res.body.cancel().catch(() => {});
+      if (!location || redirects === 3) return false;
+      current = new URL(location, current).href;
+    }
+    if (!res || !res.ok) return false;
+    const limit = 8 * 1024 * 1024;
+    if (Number(res.headers.get('content-length')) > limit) return false;
+    const data = Buffer.from(await res.arrayBuffer());
+    if (data.length > limit) return false;
+    const isPng = data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    const isJpeg = data.subarray(0, 3).equals(Buffer.from([255, 216, 255]));
+    if (!isPng && !isJpeg) return false;
+    const name = isPng ? 'cover.png' : 'cover.jpg';
+    fs.writeFileSync(path.join(showDir, name), data);
     return true;
   } finally {
     artworkInProgress.delete(showDir);

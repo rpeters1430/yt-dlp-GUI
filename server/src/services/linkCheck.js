@@ -109,6 +109,7 @@ const CHECKERS = [
     async check(m, get) {
       let res = await get(m[0], { method: 'HEAD' });
       if (res.status === 405 || res.status === 501) {
+        await res.body?.cancel();
         res = await get(m[0], { headers: { Range: 'bytes=0-0' } });
         await res.body?.cancel();
       }

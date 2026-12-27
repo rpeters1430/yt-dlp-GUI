@@ -504,8 +504,9 @@ function ytdlpWarningLines(stderr) {
 // onProgress, when given, receives each parseStageLine() result while yt-dlp works. -J is
 // quiet by default; --no-quiet prints those status lines on stdout ahead of the single JSON
 // line, so they're split off from the JSON below.
-function getInfoResolved(url, { deadline, flatPlaylist = false, playlistStart = null, playlistEnd = null, onProgress = null, impersonate } = {}) {
+function getInfoResolved(url, { deadline, flatPlaylist = false, playlistStart = null, playlistEnd = null, onProgress = null, impersonate, signal } = {}) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(Object.assign(new Error('Metadata lookup aborted'), { code: 'ABORT_ERR' }));
     try {
       assertPublicUrl(url);
     } catch (e) {
@@ -523,7 +524,7 @@ function getInfoResolved(url, { deadline, flatPlaylist = false, playlistStart = 
     if (playlistStart && playlistStart > 0) args.push('--playlist-start', String(playlistStart));
     if (playlistEnd) args.push('--playlist-end', String(playlistEnd));
     if (trackStages) args.push('--no-quiet');
-    args.push(url);
+    args.push('--', url);
 
     console.log(`[ytdlp:info] Fetching metadata for ${url}`);
     const proc = spawnYtdlp(args, { detached: process.platform !== 'win32' });
@@ -538,6 +539,15 @@ function getInfoResolved(url, { deadline, flatPlaylist = false, playlistStart = 
       console.error(`[ytdlp:info] Metadata lookup timed out (${url}), killing`);
       killProcessTree(proc, 'SIGKILL');
     }, remaining);
+    const onAbort = () => {
+      clearTimeout(timeout);
+      killProcessTree(proc, 'SIGKILL');
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+      proc.once('close', () => signal.removeEventListener('abort', onAbort));
+      proc.once('error', () => signal.removeEventListener('abort', onAbort));
+    }
 
     let pending = '';
     let jsonStarted = false;
@@ -786,11 +796,19 @@ const THUMBNAIL_FALLBACK_EXTS = new Set(['mp4', 'm4a', 'mp3']);
 function runFfmpegCollect(args, signal) {
   return new Promise((resolve, reject) => {
     const proc = spawn(getFfmpegBin(), args, { signal });
-    let failure;
+    let settled = false;
     let stderr = '';
     proc.stderr.on('data', (d) => (stderr += d));
-    proc.on('close', (code) => failure ? reject(failure) : resolve({ code, stderr }));
-    proc.on('error', error => { failure = error; });
+    proc.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      resolve({ code, stderr });
+    });
+    proc.on('error', (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
   });
 }
 
@@ -800,9 +818,20 @@ function runFfmpegCollect(args, signal) {
 async function embedThumbnailFromUrl(filepath, thumbnailUrl, { onStage = () => {}, onLog = () => {}, isActive = () => true, signal } = {}) {
   const ext = path.extname(filepath).slice(1).toLowerCase();
   if (!THUMBNAIL_FALLBACK_EXTS.has(ext)) throw new Error(`can't embed a thumbnail into .${ext}`);
-  await assertPublicUrlResolved(thumbnailUrl);
-
-  const res = await solverrProxy.proxiedFetch(thumbnailUrl, { signal: AbortSignal.timeout(30000) });
+  let current = thumbnailUrl;
+  let res;
+  for (let redirects = 0; redirects <= 3; redirects++) {
+    await assertPublicUrlResolved(current);
+    res = await solverrProxy.proxiedFetch(current, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30000),
+    });
+    if (![301, 302, 303, 307, 308].includes(res.status)) break;
+    const location = res.headers.get('location');
+    if (res.body) res.body.cancel().catch(() => {});
+    if (!location || redirects === 3) throw new Error('Too many thumbnail redirects');
+    current = new URL(location, current).href;
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status} fetching thumbnail`);
   const imageExt = /png/i.test(res.headers.get('content-type') || '') ? 'png' : 'jpg';
   const coverPath = `${filepath}.cover.${imageExt}`;
@@ -1045,7 +1074,11 @@ function buildDownloadArgs(url, rawOptions = {}) {
   }
 
   // Twitch specific configuration
-  const isTwitch = caps.site.id === 'twitch' || /twitch\.tv/i.test(url) || options.isTwitch;
+  let isTwitchHost = false;
+  try {
+    isTwitchHost = /(?:^|\.)twitch\.tv$/i.test(new URL(url).hostname);
+  } catch { /* ignore invalid URLs */ }
+  const isTwitch = caps.site.id === 'twitch' || isTwitchHost || options.isTwitch;
   // options.isLive is only ever a real override when the caller actually set it — `false`
   // must mean "not live" (e.g. a clips.twitch.tv short link, which contains neither
   // "/videos/" nor "/clip/" so the URL heuristic alone would misdetect it as live).

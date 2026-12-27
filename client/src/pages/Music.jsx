@@ -36,6 +36,7 @@ import {
 } from 'lucide-react';
 import { musicTrackKey } from '../musicTracks.js';
 import { api } from '../api.js';
+import { copyText } from '../clipboard.js';
 import { useDownloads } from '../context/DownloadsContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import Art from '../components/Art.jsx';
@@ -336,11 +337,12 @@ export default function MusicPage() {
 
   function copyToClipboard(text, key) {
     if (!text) return;
-    if (navigator?.clipboard?.writeText) {
-      navigator.clipboard.writeText(text);
-    }
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 2500);
+    copyText(text)
+      .then(() => {
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2500);
+      })
+      .catch((err) => showToast(err.message || 'Could not copy to clipboard', 'error'));
   }
 
   async function handleTestLidarr() {
@@ -368,7 +370,7 @@ export default function MusicPage() {
         loadLidarrWanted();
       }
     } catch (err) {
-      alert(`Failed to save Lidarr settings: ${err.message}`);
+      showToast(`Failed to save Lidarr settings: ${err.message}`, 'error');
     } finally {
       setLidarrSaving(false);
     }
@@ -680,7 +682,7 @@ export default function MusicPage() {
     } catch (err) {
       showToast(`Download failed: ${err.message}`, 'error');
     } finally {
-      setDownloadingAlbumId(null);
+      setDownloadingAlbumId((prev) => (prev === albumItem.id ? null : prev));
     }
   }
 

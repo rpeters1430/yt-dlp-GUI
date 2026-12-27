@@ -665,6 +665,7 @@ function delay(ms, signal) {
 }
 
 async function readCapped(res, maxBytes) {
+  if (!res.body) return '';
   const reader = res.body.getReader();
   const chunks = [];
   let total = 0;
@@ -789,11 +790,14 @@ function rememberSetCookies(cookies, res, url) {
   }
 }
 
-function rememberSolverCookies(cookies, newCookies) {
+function rememberSolverCookies(cookies, newCookies, targetUrl = '') {
   if (!Array.isArray(newCookies)) return;
+  let targetHost = '';
+  try { targetHost = new URL(targetUrl).hostname.toLowerCase(); } catch (_) {}
   for (const nc of newCookies) {
     if (!nc || !nc.name) continue;
-    const domain = (nc.domain || '').replace(/^\./, '').toLowerCase();
+    const domain = (nc.domain || targetHost || '').replace(/^\./, '').toLowerCase();
+    if (targetHost && domain && targetHost !== domain && !targetHost.endsWith(`.${domain}`)) continue;
     const expiryVal = nc.expiry ?? nc.expires ?? nc.expirationDate ?? 0;
     const cookie = {
       name: nc.name,
@@ -937,11 +941,12 @@ async function fetchPage(url, {
       continue;
     }
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
-      const next = new URL(res.headers.get('location'), current);
+      const location = res.headers.get('location');
+      await res.body?.cancel();
+      const next = new URL(location, current);
       next.hash = '';
       rememberSetCookies(cookies, res, current);
       current = next.toString();
-      await res.body?.cancel();
       continue;
     }
     let html = null;
@@ -974,9 +979,14 @@ async function fetchPage(url, {
             const solved = await solveWithFlareSolverr(solverUrl, current, cookiesFor(cookies, current), { signal });
             if (CHALLENGE_HTML.test(solved.html)) throw new Error('it returned the challenge page, not the site');
             if (solved.html) {
-              rememberSolverCookies(cookies, solved.cookies);
-              assertNotLoginPage(solved.url, solved.html);
-              return { url: solved.url, html: solved.html, userAgent: solved.userAgent, warning: guestWarning(solved.url, solved.html, cookies) };
+              let solvedUrl = current;
+              try {
+                const parsed = new URL(solved.url || current);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') solvedUrl = parsed.toString();
+              } catch (_) {}
+              rememberSolverCookies(cookies, solved.cookies, solvedUrl);
+              assertNotLoginPage(solvedUrl, solved.html);
+              return { url: solvedUrl, html: solved.html, userAgent: solved.userAgent, warning: guestWarning(solvedUrl, solved.html, cookies) };
             }
           } catch (solverErr) {
             if (signal?.aborted) throw signal.reason;
