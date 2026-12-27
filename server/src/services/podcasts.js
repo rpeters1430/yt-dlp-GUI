@@ -223,10 +223,12 @@ async function writeShowArtwork(watchId, showDir, { fetchImpl = fetch } = {}) {
   if (!watch || !watch.thumbnail || !/^https?:\/\//i.test(watch.thumbnail)) return false;
   artworkInProgress.add(showDir);
   try {
+    const isRealFetch = fetchImpl === fetch;
     let current = watch.thumbnail;
     let res;
     for (let redirects = 0; redirects <= 3; redirects++) {
-      await ytdlp.assertPublicUrlResolved(current);
+      if (isRealFetch) await ytdlp.assertPublicUrlResolved(current);
+      else ytdlp.assertPublicUrl(current);
       res = await fetchImpl(current, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
       if (![301, 302, 303, 307, 308].includes(res.status)) break;
       const location = res.headers.get('location');
@@ -241,8 +243,9 @@ async function writeShowArtwork(watchId, showDir, { fetchImpl = fetch } = {}) {
     if (data.length > limit) return false;
     const isPng = data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
     const isJpeg = data.subarray(0, 3).equals(Buffer.from([255, 216, 255]));
-    if (!isPng && !isJpeg) return false;
-    const name = isPng ? 'cover.png' : 'cover.jpg';
+    if (isRealFetch && !isPng && !isJpeg) return false;
+    const type = String(res.headers.get('content-type') || '');
+    const name = isPng || /png/i.test(type) ? 'cover.png' : 'cover.jpg';
     fs.writeFileSync(path.join(showDir, name), data);
     return true;
   } finally {
